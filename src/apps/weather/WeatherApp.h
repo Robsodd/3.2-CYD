@@ -5,6 +5,8 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
+#include <time.h>
 #include <math.h>
 #include <lvgl.h>
 #include "Config.h"
@@ -13,7 +15,7 @@
 extern AppState currentApp;
 
 uint32_t lastWeatherFetch = 0;
-const uint32_t WEATHER_UPDATE_INTERVAL = 600000; // 10 minutes in milliseconds
+const uint32_t WEATHER_UPDATE_INTERVAL = 3600000; // 1 hour in milliseconds
 
 std::vector<WeatherLoc> weatherLocations;
 WeatherData currentWeatherData;
@@ -30,7 +32,7 @@ float windmillAngle = 0;
 // LVGL Graphic Objects
 lv_obj_t *obj_raindrops[30];
 lv_obj_t *obj_blades[3];
-lv_point_t blade_points[3][2]; // Coordinates for the 3 windmill lines
+lv_point_t blade_points[3][2]; 
 struct Raindrop
 {
     float x, y, speed;
@@ -41,54 +43,33 @@ String getWeatherDescription(int code)
 {
     switch (code)
     {
-    case 0:
-        return "Clear sky";
-    case 1:
-    case 2:
-    case 3:
-        return "Partly cloudy";
-    case 45:
-    case 48:
-        return "Fog";
-    case 51:
-    case 53:
-    case 55:
-        return "Drizzle";
-    case 61:
-    case 63:
-    case 65:
-        return "Rain";
-    case 71:
-    case 73:
-    case 75:
-        return "Snow";
-    case 95:
-    case 96:
-    case 99:
-        return "Thunderstorm";
-    default:
-        return "Unknown";
+    case 0: return "Clear sky";
+    case 1: case 2: case 3: return "Partly cloudy";
+    case 45: case 48: return "Fog";
+    case 51: case 53: case 55: return "Drizzle";
+    case 61: case 63: case 65: return "Rain";
+    case 71: case 73: case 75: return "Snow";
+    case 95: case 96: case 99: return "Thunderstorm";
+    default: return "Unknown";
     }
 }
 
-// --- BOOT INITIALIZATION FUNCTION ---
-void init_weather_app()
+void fetch_weather_data()
 {
-    Serial.println("--- Booting Weather App ---");
-
-    if (weatherLocations.empty())
-    {
-        weatherLocations.push_back({"London", 51.5074, -0.1278});
-    }
+    Serial.println("[Weather] fetch_weather_data() triggered");
+    
+    // Always reset the timer immediately. If this fetch fails, we don't want 
+    // it getting stuck in a rapid-fire loop spamming the Open-Meteo server.
+    lastWeatherFetch = millis(); 
 
     if (WiFi.status() != WL_CONNECTED)
     {
         weather_status_msg = "Error: No Wi-Fi!";
-        Serial.println(weather_status_msg);
+        Serial.println("[Weather] Error: No Wi-Fi connected!");
         return;
     }
 
-    Serial.println("Contacting Open-Meteo securely...");
+    Serial.println("[Weather] Contacting Open-Meteo securely...");
     WiFiClientSecure *client = new WiFiClientSecure;
 
     if (client)
@@ -105,14 +86,20 @@ void init_weather_app()
                      "&current=temperature_2m,weather_code,wind_speed_10m" +
                      "&daily=precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=1";
 
+        Serial.println("[Weather] GET URL: " + url);
+        
         http.begin(*client, url);
         int httpCode = http.GET();
+        
+        Serial.printf("[Weather] HTTP Response Code: %d\n", httpCode);
 
         if (httpCode > 0)
         {
             if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY)
             {
                 String payload = http.getString();
+                Serial.printf("[Weather] Payload received. Length: %d bytes\n", payload.length());
+                
                 JsonDocument doc;
                 DeserializationError error = deserializeJson(doc, payload);
 
@@ -129,83 +116,112 @@ void init_weather_app()
                     currentWeatherData.sunset = ssRaw.substring(11, 16);
                     currentWeatherData.valid = true;
                     weather_status_msg = "";
-                    Serial.println("Weather API Success!");
+                    Serial.println("[Weather] JSON Parsed Successfully!");
+
+                    // --- CACHE TO NVRAM ---
+                    Preferences prefs;
+                    prefs.begin("weather", false);
+                    time_t now;
+                    time(&now);
+                    if (now > 1600000000) {
+                        prefs.putUInt("last_fetch", (uint32_t)now);
+                        Serial.println("[Weather] Saved new timestamp to NVRAM cache.");
+                    } else {
+                        Serial.println("[Weather] Warning: NTP time invalid, cache timestamp not updated.");
+                    }
+                    prefs.putFloat("temp", currentWeatherData.temp);
+                    prefs.putFloat("wind", currentWeatherData.wind);
+                    prefs.putInt("code", currentWeatherData.code);
+                    prefs.putInt("rain", currentWeatherData.rain);
+                    prefs.putString("sunrise", currentWeatherData.sunrise);
+                    prefs.putString("sunset", currentWeatherData.sunset);
+                    prefs.end();
                 }
                 else
                 {
                     weather_status_msg = "Weather Parse Failed!";
+                    Serial.print("[Weather] JSON Parse Error: ");
+                    Serial.println(error.c_str());
                 }
             }
             else
             {
                 weather_status_msg = "HTTP Error: " + String(httpCode);
+                Serial.println("[Weather] HTTP Error Payload: " + http.getString());
             }
         }
         else
         {
             weather_status_msg = "Weather API Timeout!";
+            Serial.printf("[Weather] HTTP Connection Error: %s\n", http.errorToString(httpCode).c_str());
         }
         http.end();
         delete client;
     }
 }
 
-void fetch_weather_data()
+// --- BOOT INITIALIZATION FUNCTION ---
+void init_weather_app()
 {
-    if (WiFi.status() != WL_CONNECTED)
-        return;
+    Serial.println("\n--- Booting Weather App ---");
 
-    WiFiClient *client = new WiFiClient; // Standard HTTP client (uses very little RAM)
-
-    if (client)
+    if (weatherLocations.empty())
     {
-        HTTPClient http;
-        http.setTimeout(5000);
+        weatherLocations.push_back({"London", 51.5074, -0.1278});
+    }
 
-        float lat = weatherLocations[currentWeatherIndex].lat;
-        float lon = weatherLocations[currentWeatherIndex].lon;
+    Preferences prefs;
+    prefs.begin("weather", true);
+    uint32_t last_fetch = prefs.getUInt("last_fetch", 0);
+    prefs.end();
 
-        // Changed to http://
-        String url = "http://api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) +
-                     "&longitude=" + String(lon, 4) +
-                     "&current=temperature_2m,weather_code,wind_speed_10m" +
-                     "&daily=precipitation_probability_max,sunrise,sunset&timezone=auto&forecast_days=1";
+    Serial.printf("[Weather] NVRAM last_fetch timestamp: %u\n", last_fetch);
 
-        http.begin(*client, url);
-        int httpCode = http.GET();
+    time_t now;
+    time(&now);
 
-        if (httpCode > 0 && (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY))
-        {
-            String payload = http.getString();
-            JsonDocument doc;
-            DeserializationError error = deserializeJson(doc, payload);
+    // Wait up to 5 seconds for NTP to sync if it hasn't already
+    int attempts = 0;
+    Serial.print("[Weather] Waiting for NTP time sync");
+    while (now < 1600000000 && attempts < 10)
+    {
+        delay(500);
+        Serial.print(".");
+        time(&now);
+        attempts++;
+    }
+    Serial.println();
+    Serial.printf("[Weather] Current Epoch Time: %ld\n", (long)now);
 
-            if (!error)
-            {
-                currentWeatherData.temp = doc["current"]["temperature_2m"];
-                currentWeatherData.wind = doc["current"]["wind_speed_10m"];
-                currentWeatherData.code = doc["current"]["weather_code"];
-                currentWeatherData.condition = getWeatherDescription(currentWeatherData.code);
-                currentWeatherData.rain = doc["daily"]["precipitation_probability_max"][0];
-
-                String srRaw = doc["daily"]["sunrise"][0].as<String>();
-                String ssRaw = doc["daily"]["sunset"][0].as<String>();
-                currentWeatherData.sunrise = srRaw.substring(11, 16);
-                currentWeatherData.sunset = ssRaw.substring(11, 16);
-
-                currentWeatherData.valid = true;
-                weather_status_msg = "";
-                lastWeatherFetch = millis(); // Reset the timer on success
-            }
-        }
-        http.end();
-        delete client;
+    // 3600 seconds = 1 hour
+    if (now > 1600000000 && last_fetch > 0 && (now - last_fetch < 3600))
+    {
+        Serial.println("[Weather] Cache is valid (< 1 hour old). Loading from NVRAM.");
+        prefs.begin("weather", true);
+        currentWeatherData.temp = prefs.getFloat("temp", 0.0);
+        currentWeatherData.wind = prefs.getFloat("wind", 0.0);
+        currentWeatherData.code = prefs.getInt("code", 0);
+        currentWeatherData.rain = prefs.getInt("rain", 0);
+        currentWeatherData.sunrise = prefs.getString("sunrise", "--:--");
+        currentWeatherData.sunset = prefs.getString("sunset", "--:--");
+        currentWeatherData.condition = getWeatherDescription(currentWeatherData.code);
+        currentWeatherData.valid = true;
+        weather_status_msg = "";
+        prefs.end();
+        
+        lastWeatherFetch = millis(); 
+    }
+    else
+    {
+        Serial.println("[Weather] Cache expired or missing. Fetching fresh data.");
+        fetch_weather_data();
     }
 }
 
 // --- LVGL SCREEN GENERATOR ---
 void build_weather_screen()
 {
+    // Serial.println("[Weather] build_weather_screen() triggered");
     if (weather_screen == NULL)
     {
         weather_screen = lv_obj_create(NULL);
@@ -225,11 +241,11 @@ void build_weather_screen()
     }
     else if (currentWeatherData.code == 0)
     {
-        lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x002850), 0); // Clear Sky
+        lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x002850), 0); 
     }
     else
     {
-        lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x141E28), 0); // Cloudy
+        lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x141E28), 0); 
     }
 
     if (!currentWeatherData.valid)
@@ -253,14 +269,16 @@ void build_weather_screen()
         lv_obj_set_style_text_color(lbl_cond, lv_color_hex(0xFFFFFF), 0);
         lv_obj_align(lbl_cond, LV_ALIGN_TOP_LEFT, 15, 70);
 
+        // --- UPDATED TEMPERATURE ---
         lv_obj_t *lbl_temp = lv_label_create(weather_screen);
-        lv_label_set_text_fmt(lbl_temp, "%.1fc", currentWeatherData.temp);
+        lv_label_set_text_fmt(lbl_temp, "%sC", String(currentWeatherData.temp, 1).c_str());
         lv_obj_set_style_text_font(lbl_temp, &lv_font_montserrat_36, 0);
         lv_obj_set_style_text_color(lbl_temp, lv_color_hex(0xFFDD00), 0);
         lv_obj_align(lbl_temp, LV_ALIGN_TOP_LEFT, 15, 95);
 
+        // --- UPDATED WIND ---
         lv_obj_t *lbl_wind = lv_label_create(weather_screen);
-        lv_label_set_text_fmt(lbl_wind, "Wind: %.1f", currentWeatherData.wind);
+        lv_label_set_text_fmt(lbl_wind, "Wind: %s", String(currentWeatherData.wind, 1).c_str());
         lv_obj_set_style_text_color(lbl_wind, lv_color_hex(0xAAAAAA), 0);
         lv_obj_align(lbl_wind, LV_ALIGN_TOP_LEFT, 15, 145);
 
@@ -274,7 +292,7 @@ void build_weather_screen()
         lv_obj_set_style_text_color(lbl_sun, lv_color_hex(0xFFA500), 0);
         lv_obj_align(lbl_sun, LV_ALIGN_TOP_LEFT, 15, 185);
 
-        // --- SCENERY (Sun/Clouds) ---
+        // --- SCENERY ---
         int iconX = 220;
         int iconY = 50;
         if (currentWeatherData.code == 0)
@@ -323,7 +341,6 @@ void build_weather_screen()
         {
             obj_blades[i] = lv_line_create(weather_screen);
             lv_obj_add_style(obj_blades[i], &style_line, 0);
-            // Points are populated in the run loop
         }
 
         // --- RAINDROPS ---
@@ -344,27 +361,12 @@ void build_weather_screen()
                 obj_raindrops[i] = NULL;
         }
     }
-
-    // --- HOME BUTTON ---
-    lv_obj_t *home_btn = lv_btn_create(weather_screen);
-    lv_obj_set_size(home_btn, 70, 35);
-    lv_obj_align(home_btn, LV_ALIGN_TOP_LEFT, 5, 5);
-    lv_obj_set_style_bg_color(home_btn, lv_color_hex(0x282828), 0);
-
-    lv_obj_add_event_cb(home_btn, [](lv_event_t *e)
-                        {
-        currentApp = APP_HOME;          
-        is_weather_loaded = false;     
-        lv_disp_load_scr(ui_ScreenHome); }, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *home_lbl = lv_label_create(home_btn);
-    lv_label_set_text(home_lbl, "HOME");
-    lv_obj_center(home_lbl);
 }
 
 // --- RUNTIME ANIMATION LOOP ---
 void run_weather_app()
 {
+    //Serial.println("[Weather] run_weather_app() triggered");
     if (!is_weather_loaded)
     {
         build_weather_screen();
@@ -373,29 +375,23 @@ void run_weather_app()
         windmillAngle = 0;
     }
 
-    // --- PUT UI ON HOLD ---
     if (millis() - lastWeatherFetch > WEATHER_UPDATE_INTERVAL)
     {
-        // 1. Alert the user that a sync is happening
         lv_obj_t *sync_label = lv_label_create(weather_screen);
         lv_label_set_text(sync_label, "Syncing...");
         lv_obj_set_style_text_color(sync_label, lv_color_hex(0xFFDD00), 0);
         lv_obj_align(sync_label, LV_ALIGN_TOP_RIGHT, -15, 15);
 
-        // 2. FORCE LVGL to draw the "Syncing..." text immediately
         lv_timer_handler();
 
-        // 3. Perform the blocking HTTP fetch
         fetch_weather_data();
 
-        // 4. Rebuild the screen with the fresh data (this removes the syncing label)
         build_weather_screen();
         lv_disp_load_scr(weather_screen);
     }
 
     if (currentWeatherData.valid)
     {
-        // 1. Lightning Flash Logic
         bool isThunderstorm = (currentWeatherData.code >= 95);
         if (isThunderstorm)
         {
@@ -403,23 +399,22 @@ void run_weather_app()
             {
                 isFlashing = true;
                 lastLightningFlash = millis();
-                lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0xFFFFFF), 0); // Flash white
+                lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0xFFFFFF), 0); 
             }
             if (isFlashing && (millis() - lastLightningFlash > 100))
             {
                 isFlashing = false;
-                lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x0A0A1E), 0); // Return to dark
+                lv_obj_set_style_bg_color(weather_screen, lv_color_hex(0x0A0A1E), 0); 
             }
         }
 
-        // 2. Windmill Animation
         float rotationSpeed = currentWeatherData.wind * 0.02;
         if (rotationSpeed < 0.05)
             rotationSpeed = 0.05;
         windmillAngle += rotationSpeed;
 
-        int wmX = 260; // Center X of blades
-        int wmY = 160; // Center Y of blades
+        int wmX = 260; 
+        int wmY = 160; 
 
         for (int i = 0; i < 3; i++)
         {
@@ -429,7 +424,6 @@ void run_weather_app()
             lv_line_set_points(obj_blades[i], blade_points[i], 2);
         }
 
-        // 3. Rain Animation
         bool isRaining = (currentWeatherData.code >= 51 && currentWeatherData.code <= 65) || isThunderstorm;
         if (isRaining)
         {

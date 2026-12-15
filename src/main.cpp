@@ -70,7 +70,7 @@ struct AppItem
 AppItem myApps[] = {
     {APP_FISH_TANK, "Fish Tank", "en_fish", true, nullptr},
     {APP_LED_CONTROLLER, "LED Controller", "en_led", true, nullptr},
-    {APP_WEATHER, "Live Weather", "en_wea", true, nullptr},
+    {APP_WEATHER, "Live Weather", "en_wea", true, init_weather_app},
     {APP_FOOTBALL, "League Table", "en_ftb", true, init_football_app},
     {APP_SYSTEM_STATS, "Sys Monitor", "en_sys", true, nullptr},
     {APP_SUMMARY_MONITOR, "Global Summary", "en_sum", true, nullptr},
@@ -819,7 +819,7 @@ void setup()
   analogWrite(BACKLIGHT_PIN, 255);
 
   tft.begin();
-  tft.setRotation(1);
+  tft.setRotation(5);
   uint16_t dummyCal[5] = {0, 4095, 0, 4095, 0};
   tft.setTouch(dummyCal);
 
@@ -894,10 +894,14 @@ void loop()
       strftime(timeStr, sizeof(timeStr), "%H:%M", &timeinfo);
       currentBrowserTime = String(timeStr);
       updateBrightness();
+      
       if (top_clock_label != NULL)
       {
         lv_label_set_text(top_clock_label, currentBrowserTime.c_str());
       }
+      
+      // Update the fishtank background time every 10 seconds!
+      update_fishtank_time(timeinfo.tm_hour, timeinfo.tm_min);
     }
   }
 

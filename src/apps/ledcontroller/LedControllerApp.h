@@ -42,12 +42,22 @@ void send_stand_get(String endpoint)
 }
 
 // --- Dynamic UI Callbacks ---
+void brightness_event_cb(lv_event_t *e)
+{
+    lv_obj_t *slider = lv_event_get_target(e);
+    int val = lv_slider_get_value(slider);
+
+    // Routes to the dedicated brightness endpoint
+    send_stand_get("/api/brightness?val=" + String(val));
+}
+
 void slider_event_cb(lv_event_t *e)
 {
     lv_obj_t *slider = lv_event_get_target(e);
     String *key = (String *)lv_event_get_user_data(e);
     int val = lv_slider_get_value(slider);
 
+    // Routes to the animation settings endpoint
     send_stand_get("/api/setting?key=" + *key + "&val=" + String(val));
 }
 
@@ -85,12 +95,24 @@ void build_dynamic_controls(int animIndex)
     lv_obj_clean(ui_LEDSettings);
     active_key_count = 0;
 
-    // 2. Read the controls array for the newly selected animation
-    JsonArray controls = animDoc[animIndex]["controls"].as<JsonArray>();
-
     // Set flow layout so items stack automatically
     lv_obj_set_flex_flow(ui_LEDSettings, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(ui_LEDSettings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    // --- 2. ALWAYS INJECT MASTER BRIGHTNESS FIRST ---
+    lv_obj_t *lbl_bri = lv_label_create(ui_LEDSettings);
+    lv_label_set_text(lbl_bri, "Master Brightness");
+    lv_obj_set_style_pad_top(lbl_bri, 10, 0);
+
+    lv_obj_t *slider_bri = lv_slider_create(ui_LEDSettings);
+    lv_obj_set_width(slider_bri, lv_pct(90));
+    lv_slider_set_range(slider_bri, 0, 255);
+    lv_slider_set_value(slider_bri, 200, LV_ANIM_OFF); 
+    lv_obj_add_event_cb(slider_bri, brightness_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    // ------------------------------------------------
+
+    // 3. Read the controls array for the newly selected animation
+    JsonArray controls = animDoc[animIndex]["controls"].as<JsonArray>();
 
     for (JsonObject ctrl : controls)
     {
@@ -185,9 +207,6 @@ void run_led_app()
         }
         ledScreenLoaded = true;
     }
-
-    lv_tick_inc(5);
-    lv_timer_handler();
 }
 
 #endif
