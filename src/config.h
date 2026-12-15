@@ -23,7 +23,8 @@ enum AppState {
 	APP_FOOTBALL,
 	APP_SUMMARY_MONITOR,
 	APP_CALIBRATION,
-    APP_RADIO
+    APP_RADIO,
+    APP_HEADER_SETTINGS
 };
 
 // --- System Monitor Structures ---
