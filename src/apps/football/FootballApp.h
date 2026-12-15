@@ -7,11 +7,13 @@
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <TFT_eSPI.h>
 #include "Config.h"
-#include "ui.h"
 
 // --- External OS Variables ---
+extern TFT_eSPI tft;
 extern AppState currentApp;
+extern bool get_mapped_touch(int16_t &outX, int16_t &outY);
 
 // --- Football Globals ---
 std::vector<LeagueRow> leagueTable;
@@ -21,38 +23,29 @@ String leagueTitle = "PREMIER LEAGUE";
 String todayDate = "2026-08-26";
 String football_status_msg = "Fetching API...";
 
-// State tracking for the app
 bool is_football_loaded = false;
-lv_obj_t *football_screen = NULL;
 
 String getLeagueName(String id)
 {
-    if (id == "4328")
-        return "PREMIER LEAGUE";
-    if (id == "4329")
-        return "CHAMPIONSHIP";
-    if (id == "4396")
-        return "LEAGUE ONE";
-    if (id == "4397")
-        return "LEAGUE TWO";
-    if (id == "4590")
-        return "NATIONAL LEAGUE";
+    if (id == "4328") return "PREMIER LEAGUE";
+    if (id == "4329") return "CHAMPIONSHIP";
+    if (id == "4396") return "LEAGUE ONE";
+    if (id == "4397") return "LEAGUE TWO";
+    if (id == "4590") return "NATIONAL LEAGUE";
     return "LEAGUE TABLE";
 }
 
-// --- NEW BOOT INITIALIZATION FUNCTION ---
 // --- BOOT INITIALIZATION FUNCTION ---
 void init_football_app()
 {
     Serial.println("--- Booting Football App ---");
 
     Preferences preferences;
-    // Open the namespace in read/write mode
     preferences.begin("rainbow", false);
 
-    // Pull saved settings, falling back to defaults only if nothing is saved
     currentTeam = preferences.getString("favTeam", "Southend United");
     currentLeague = preferences.getString("favLeague", "4590"); // National League
+    leagueTitle = getLeagueName(currentLeague);
 
     String lastFetchDate = preferences.getString("fetchDate", "");
     String lastFetchLeague = preferences.getString("fetchLeague", "");
@@ -61,7 +54,6 @@ void init_football_app()
     {
         football_status_msg = "Error: No Wi-Fi!";
         Serial.println(football_status_msg);
-        // return;
     }
 
     if (todayDate == lastFetchDate && currentLeague == lastFetchLeague)
@@ -93,17 +85,15 @@ void init_football_app()
 
     Serial.println("Contacting TheSportsDB securely...");
 
-    // We can safely use the Secure Client now because LVGL hasn't eaten our RAM yet!
     WiFiClientSecure *client = new WiFiClientSecure;
 
     if (client)
     {
-        client->setInsecure(); // Skip certificate validation for speed/stability
+        client->setInsecure();
         HTTPClient http;
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-        http.setTimeout(7000); // Bumped to 7 seconds just in case the TLS handshake is slow
+        http.setTimeout(7000);
 
-        // Reverted to HTTPS, using free API key 1
         String apiUrl = "https://www.thesportsdb.com/api/v1/json/3/lookuptable.php?l=" + currentLeague;
         Serial.print("Connecting to URL: ");
         Serial.println(apiUrl);
@@ -219,83 +209,62 @@ void init_football_app()
     }
 }
 
-void build_football_screen()
+void draw_football_screen()
 {
-    if (football_screen == NULL)
+    uint16_t bgCol        = tft.color565(18, 18, 18);   // #121212
+    uint16_t rowCol       = tft.color565(40, 40, 40);   // #282828
+    uint16_t highlightCol = tft.color565(56, 0, 60);    // #38003C
+    uint16_t btnCol       = tft.color565(45, 45, 45);
+
+    tft.fillScreen(bgCol);
+
+    // --- Header Bar ---
+    tft.setTextColor(TFT_WHITE, bgCol);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString(leagueTitle, 10, 18, 2);
+
+    // --- Home Button (Top-Right: x=255..315, y=4..32) ---
+    tft.fillRoundRect(255, 4, 60, 28, 6, btnCol);
+    tft.setTextColor(TFT_WHITE, btnCol);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("HOME", 285, 18, 2);
+
+    tft.drawLine(0, 36, 320, 36, tft.color565(60, 60, 60));
+
+    // --- Status Message if Empty ---
+    if (leagueTable.empty())
     {
-        football_screen = lv_obj_create(NULL);
-        lv_obj_set_style_bg_color(football_screen, lv_color_hex(0x000000), 0);
-    }
-    else
-    {
-        lv_obj_clean(football_screen);
-    }
-
-    // Create a scrollable container for the table
-    lv_obj_t *table_container = lv_obj_create(football_screen);
-    lv_obj_set_size(table_container, 320, 190); // Leaves room at the bottom for the home button
-    lv_obj_align(table_container, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_set_style_bg_color(table_container, lv_color_hex(0x121212), 0);
-    lv_obj_set_style_border_width(table_container, 0, 0);
-
-    // Enable native swipe scrolling
-    lv_obj_add_flag(table_container, LV_OBJ_FLAG_SCROLLABLE);
-
-    // Populate the container dynamically
-    int yPos = 50;
-    for (int i = 0; i < leagueTable.size(); i++)
-    {
-        lv_obj_t *row = lv_btn_create(table_container); // Make rows interactive buttons
-        lv_obj_set_size(row, 280, 40);
-        lv_obj_set_pos(row, 0, yPos);
-
-        if (leagueTable[i].highlight)
-        {
-            lv_obj_set_style_bg_color(row, lv_color_hex(0x38003C), 0);
-        }
-        else
-        {
-            lv_obj_set_style_bg_color(row, lv_color_hex(0x282828), 0);
-        }
-
-        lv_obj_t *lbl_pos = lv_label_create(row);
-        lv_label_set_text_fmt(lbl_pos, "%s.", leagueTable[i].pos.c_str());
-        lv_obj_align(lbl_pos, LV_ALIGN_LEFT_MID, 0, 0);
-
-        lv_obj_t *lbl_name = lv_label_create(row);
-        lv_label_set_text(lbl_name, leagueTable[i].name.c_str());
-        lv_obj_align(lbl_name, LV_ALIGN_LEFT_MID, 30, 0);
-
-        lv_obj_t *lbl_pts = lv_label_create(row);
-        lv_label_set_text(lbl_pts, leagueTable[i].pts.c_str());
-        lv_obj_align(lbl_pts, LV_ALIGN_RIGHT_MID, 0, 0);
-
-        // Add a click event to the row (e.g., to expand stats later)
-        lv_obj_add_event_cb(row, [](lv_event_t *e)
-                            {
-                                Serial.println("Row clicked!");
-                                // Future expansion: pop up a modal with team form or upcoming fixtures
-                            },
-                            LV_EVENT_CLICKED, NULL);
-
-        yPos += 45;
+        tft.setTextColor(TFT_LIGHTGREY, bgCol);
+        tft.setTextDatum(MC_DATUM);
+        tft.drawString(football_status_msg, 160, 130, 2);
+        return;
     }
 
-    // // --- HOME BUTTON ---
-    // lv_obj_t *home_btn = lv_btn_create(football_screen);
-    // lv_obj_set_size(home_btn, 70, 35);
-    // lv_obj_align(home_btn, LV_ALIGN_BOTTOM_RIGHT, -10, -10);
-    // lv_obj_set_style_bg_color(home_btn, lv_color_hex(0x282828), 0);
+    // --- Table Rows (5 rows fit cleanly in y = 44..234) ---
+    int yPos = 44;
+    for (int i = 0; i < (int)leagueTable.size() && i < 5; i++)
+    {
+        uint16_t cardCol = leagueTable[i].highlight ? highlightCol : rowCol;
+        tft.fillRoundRect(10, yPos, 300, 34, 6, cardCol);
 
-    // lv_obj_add_event_cb(home_btn, [](lv_event_t *e)
-    //                     {
-    //     currentApp = APP_HOME;
-    //     is_football_loaded = false;
-    //     lv_disp_load_scr(ui_ScreenHome); }, LV_EVENT_CLICKED, NULL);
+        int midY = yPos + 17;
+        tft.setTextColor(TFT_WHITE, cardCol);
 
-    // lv_obj_t *home_lbl = lv_label_create(home_btn);
-    // lv_label_set_text(home_lbl, "HOME");
-    // lv_obj_center(home_lbl);
+        // Position
+        tft.setTextDatum(ML_DATUM);
+        tft.drawString(leagueTable[i].pos + ".", 20, midY, 2);
+
+        // Team Name (truncate if long so it never collides with points)
+        String teamName = leagueTable[i].name;
+        if (teamName.length() > 18) teamName = teamName.substring(0, 17) + ".";
+        tft.drawString(teamName, 56, midY, 2);
+
+        // Points
+        tft.setTextDatum(MR_DATUM);
+        tft.drawString(leagueTable[i].pts, 300, midY, 2);
+
+        yPos += 38;
+    }
 }
 
 // --- STREAMLINED RUNTIME LOGIC ---
@@ -303,10 +272,20 @@ void run_football_app()
 {
     if (!is_football_loaded)
     {
-        // Because the data was fetched at boot, we just build and show the screen immediately
-        build_football_screen();
-        lv_disp_load_scr(football_screen);
+        draw_football_screen();
         is_football_loaded = true;
+    }
+
+    int16_t tx, ty;
+    if (get_mapped_touch(tx, ty))
+    {
+        // Check HOME button tap (top-right)
+        if (tx >= 250 && ty <= 38)
+        {
+            is_football_loaded = false;
+            currentApp = APP_HOME;
+            delay(200);
+        }
     }
 }
 

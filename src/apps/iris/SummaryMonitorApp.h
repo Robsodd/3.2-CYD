@@ -1,172 +1,214 @@
 #ifndef SUMMARY_MONITOR_APP_H
 #define SUMMARY_MONITOR_APP_H
 
-#include <lvgl.h>
+#include <TFT_eSPI.h>
 #include "Config.h"
-#include "ui.h"
 
+extern TFT_eSPI tft;
 extern AppState currentApp;
-
-// External data from SystemMonitorApp
 extern std::vector<IrisInstance> monitorInstances;
-extern uint32_t themeColors[5];
-extern int themeColorIndex;
-
+extern bool get_mapped_touch(int16_t &outX, int16_t &outY);
+/*
 // --- State Variables ---
-bool is_summary_loaded = false;
-lv_obj_t *summary_screen = NULL;
-uint32_t last_summary_refresh = 0;
+static bool is_summary_loaded = false;
+static uint32_t last_summary_refresh = 0;
+static int prevOk = -1, prevQueue = -1, prevInact = -1, prevErr = -1, prevOther = -1, prevInst = -1;
 
-void build_summary_screen()
+static void drawKpiCard(int x, int y, int w, int h, const char *label, int value, uint16_t accentCol, bool active)
 {
-    if (summary_screen == NULL)
-    {
-        summary_screen = lv_obj_create(NULL);
+    uint16_t cardBg    = tft.color565(30, 32, 36);
+    uint16_t mutedCol  = tft.color565(90, 95, 105);
+    uint16_t borderCol = active ? accentCol : tft.color565(48, 52, 58);
+
+    // Card base & border
+    tft.fillRoundRect(x, y, w, h, 8, cardBg);
+    tft.drawRoundRect(x, y, w, h, 8, borderCol);
+
+    // Left accent bar
+    tft.fillRoundRect(x + 1, y + 1, 5, h - 2, 2, active ? accentCol : tft.color565(55, 58, 65));
+
+    // Circular status badge (matches Epic Radar TIE viewer)
+    tft.fillCircle(x + 18, y + (h / 2), 5, active ? accentCol : mutedCol);
+
+    // Label on left
+    tft.setTextColor(active ? TFT_WHITE : mutedCol, cardBg);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString(label, x + 29, y + (h / 2), 2);
+
+    // Metric value on right
+    tft.setTextColor(active ? accentCol : mutedCol, cardBg);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(String(value), x + w - 10, y + (h / 2) + 1, 4);
+}
+
+static void draw_summary_screen(int totalOk, int totalQueue, int totalInact, int totalErr, int totalOther, int instCount)
+{
+    uint16_t bgCol      = tft.color565(18, 18, 18);
+    uint16_t btnCol     = tft.color565(45, 45, 45);
+    uint16_t divCol     = tft.color565(55, 55, 55);
+
+    // Epic Radar TIE Viewer Palette
+    uint16_t greenCol   = tft.color565(0, 200, 81);    // #00C851 - OK / CONNECTED / ACTIVE
+    uint16_t redCol     = tft.color565(255, 68, 68);   // #ff4444 - ERROR / DISCONNECTED
+    uint16_t purpleCol  = tft.color565(153, 0, 204);   // #9900cc - QUEUEING / RETRY
+    uint16_t yellowCol  = tft.color565(255, 255, 0);   // #ffff00 - INACTIVE
+    uint16_t grayCol    = tft.color565(158, 158, 158); // #9e9e9e - OTHER / UNKNOWN
+
+    tft.fillScreen(bgCol);
+
+    // --- Header Bar ---
+    tft.setTextColor(TFT_WHITE, bgCol);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("GLOBAL SUMMARY", 10, 18, 2);
+
+    // --- Home Button (Top-Right) ---
+    tft.fillRoundRect(255, 4, 60, 28, 6, btnCol);
+    tft.setTextColor(TFT_WHITE, btnCol);
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString("HOME", 285, 18, 2);
+
+    tft.drawLine(0, 36, 320, 36, divCol);
+
+    // --- Overall Status Banner ---
+    int totalComps = totalOk + totalQueue + totalInact + totalErr + totalOther;
+    uint16_t bannerAccent = grayCol;
+    const char *bannerText = "WAITING FOR DATA";
+
+    if (totalErr > 0) {
+        bannerAccent = redCol;
+        bannerText = "ERRORS / DISCONNECTED";
+    } else if (totalQueue > 0) {
+        bannerAccent = purpleCol;
+        bannerText = "QUEUEING / RETRY";
+    } else if (totalInact > 0) {
+        bannerAccent = yellowCol;
+        bannerText = "INACTIVE COMPONENTS";
+    } else if (totalOk > 0) {
+        bannerAccent = greenCol;
+        bannerText = "ALL SYSTEMS NOMINAL";
+    } else if (totalOther > 0) {
+        bannerAccent = grayCol;
+        bannerText = "UNKNOWN STATUS";
     }
-    else
-    {
-        lv_obj_clean(summary_screen);
+
+    uint16_t bannerBg = tft.color565(28, 30, 34);
+    tft.fillRoundRect(10, 44, 300, 30, 6, bannerBg);
+    tft.fillCircle(24, 59, 5, bannerAccent);
+
+    tft.setTextColor(bannerAccent, bannerBg);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString(bannerText, 38, 59, 2);
+
+    tft.setTextColor(grayCol, bannerBg);
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(String(instCount) + " INST", 300, 59, 2);
+
+    // --- 2x2 KPI Cards ---
+    int cardW = 146;
+    int cardH = 50;
+
+    drawKpiCard(10,  82,  cardW, cardH, "ERROR",    totalErr,   redCol,    totalErr > 0);
+    drawKpiCard(164, 82,  cardW, cardH, "QUEUE",    totalQueue, purpleCol, totalQueue > 0);
+    drawKpiCard(10,  138, cardW, cardH, "INACTIVE", totalInact, yellowCol, totalInact > 0);
+    drawKpiCard(164, 138, cardW, cardH, "OK",       totalOk,    greenCol,  totalOk > 0);
+
+    // --- Proportional Health Bar (5 States) ---
+    int barX = 10, barY = 196, barW = 300, barH = 12;
+    tft.fillRoundRect(barX, barY, barW, barH, 4, tft.color565(35, 38, 42));
+
+    if (totalComps > 0) {
+        int okW    = (totalOk * barW) / totalComps;
+        int inactW = (totalInact * barW) / totalComps;
+        int queueW = (totalQueue * barW) / totalComps;
+        int errW   = (totalErr * barW) / totalComps;
+        int otherW = barW - okW - inactW - queueW - errW;
+
+        int curX = barX;
+        if (okW > 0)    { tft.fillRect(curX, barY, okW,    barH, greenCol);  curX += okW; }
+        if (inactW > 0) { tft.fillRect(curX, barY, inactW, barH, yellowCol); curX += inactW; }
+        if (queueW > 0) { tft.fillRect(curX, barY, queueW, barH, purpleCol); curX += queueW; }
+        if (errW > 0)   { tft.fillRect(curX, barY, errW,   barH, redCol);    curX += errW; }
+        if (otherW > 0) { tft.fillRect(curX, barY, otherW, barH, grayCol); }
     }
 
-    lv_obj_set_style_bg_color(summary_screen, lv_color_hex(0x000000), 0);
+    // --- Footer ---
+    tft.setTextColor(grayCol, bgCol);
+    tft.setTextDatum(ML_DATUM);
+    tft.drawString("Total: " + String(totalComps), 10, 224, 2);
 
-    // --- Calculate Totals ---
-    int totalOk = 0, totalWarn = 0, totalFail = 0;
-    for (auto &inst : monitorInstances)
-    {
-        for (auto &comp : inst.components)
-        {
-            if (comp.status == 1)
-                totalOk++;
-            else if (comp.status == 0)
-                totalFail++;
-            else if (comp.status == 2)
-                totalWarn++;
-        }
+    if (totalOther > 0) {
+        tft.setTextDatum(MC_DATUM);
+        tft.drawString("Other: " + String(totalOther), 160, 224, 2);
     }
 
-    // --- Header ---
-    lv_obj_t *title = lv_label_create(summary_screen);
-    lv_label_set_text(title, "GLOBAL SUMMARY");
-    lv_obj_set_style_text_color(title, lv_color_hex(themeColors[themeColorIndex]), 0);
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 10, 10);
-
-    lv_obj_t *line = lv_obj_create(summary_screen);
-    lv_obj_set_size(line, 300, 2);
-    lv_obj_align(line, LV_ALIGN_TOP_MID, 0, 35);
-    lv_obj_set_style_bg_color(line, lv_color_hex(themeColors[themeColorIndex]), 0);
-    lv_obj_set_style_border_width(line, 0, 0);
-
-    // --- Layout Constants ---
-    int blockHeight = 42;
-    int blockWidth = 300;
-    int startY = 45;
-    int spacing = 8;
-
-    // --- FAIL BLOCK (Red) ---
-    lv_obj_t *fail_block = lv_obj_create(summary_screen);
-    lv_obj_set_size(fail_block, blockWidth, blockHeight);
-    lv_obj_align(fail_block, LV_ALIGN_TOP_MID, 0, startY);
-    lv_obj_set_style_bg_color(fail_block, lv_color_hex(0xFF0000), 0);
-    lv_obj_set_style_border_width(fail_block, 0, 0);
-    lv_obj_set_style_radius(fail_block, 5, 0);
-    lv_obj_clear_flag(fail_block, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *fail_lbl = lv_label_create(fail_block);
-    lv_label_set_text(fail_lbl, "FAIL");
-    lv_obj_set_style_text_color(fail_lbl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(fail_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_align(fail_lbl, LV_ALIGN_LEFT_MID, 10, 0);
-
-    lv_obj_t *fail_val = lv_label_create(fail_block);
-    lv_label_set_text_fmt(fail_val, "%d", totalFail);
-    lv_obj_set_style_text_color(fail_val, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(fail_val, &lv_font_montserrat_24, 0);
-    lv_obj_align(fail_val, LV_ALIGN_RIGHT_MID, -10, 0);
-
-    // --- WARN BLOCK (Yellow) ---
-    lv_obj_t *warn_block = lv_obj_create(summary_screen);
-    lv_obj_set_size(warn_block, blockWidth, blockHeight);
-    lv_obj_align(warn_block, LV_ALIGN_TOP_MID, 0, startY + (blockHeight + spacing));
-    lv_obj_set_style_bg_color(warn_block, lv_color_hex(0xFFFF00), 0);
-    lv_obj_set_style_border_width(warn_block, 0, 0);
-    lv_obj_set_style_radius(warn_block, 5, 0);
-    lv_obj_clear_flag(warn_block, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *warn_lbl = lv_label_create(warn_block);
-    lv_label_set_text(warn_lbl, "WARN");
-    lv_obj_set_style_text_color(warn_lbl, lv_color_hex(0x000000), 0); // Black text on yellow
-    lv_obj_set_style_text_font(warn_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_align(warn_lbl, LV_ALIGN_LEFT_MID, 10, 0);
-
-    lv_obj_t *warn_val = lv_label_create(warn_block);
-    lv_label_set_text_fmt(warn_val, "%d", totalWarn);
-    lv_obj_set_style_text_color(warn_val, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_text_font(warn_val, &lv_font_montserrat_24, 0);
-    lv_obj_align(warn_val, LV_ALIGN_RIGHT_MID, -10, 0);
-
-    // --- OK BLOCK (Green) ---
-    lv_obj_t *ok_block = lv_obj_create(summary_screen);
-    lv_obj_set_size(ok_block, blockWidth, blockHeight);
-    lv_obj_align(ok_block, LV_ALIGN_TOP_MID, 0, startY + ((blockHeight + spacing) * 2));
-    lv_obj_set_style_bg_color(ok_block, lv_color_hex(0x009600), 0); // Darker Green
-    lv_obj_set_style_border_width(ok_block, 0, 0);
-    lv_obj_set_style_radius(ok_block, 5, 0);
-    lv_obj_clear_flag(ok_block, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *ok_lbl = lv_label_create(ok_block);
-    lv_label_set_text(ok_lbl, "OK");
-    lv_obj_set_style_text_color(ok_lbl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(ok_lbl, &lv_font_montserrat_24, 0);
-    lv_obj_align(ok_lbl, LV_ALIGN_LEFT_MID, 10, 0);
-
-    lv_obj_t *ok_val = lv_label_create(ok_block);
-    lv_label_set_text_fmt(ok_val, "%d", totalOk);
-    lv_obj_set_style_text_color(ok_val, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(ok_val, &lv_font_montserrat_24, 0);
-    lv_obj_align(ok_val, LV_ALIGN_RIGHT_MID, -10, 0);
-
-    // --- HOME BUTTON ---
-    lv_obj_t *home_btn = lv_btn_create(summary_screen);
-    lv_obj_set_size(home_btn, 70, 35);
-    lv_obj_align(home_btn, LV_ALIGN_BOTTOM_RIGHT, -10, -10);
-    lv_obj_set_style_bg_color(home_btn, lv_color_hex(0x282828), 0);
-
-    lv_obj_add_event_cb(home_btn, [](lv_event_t *e)
-                        {
-        currentApp = APP_HOME;          
-        is_summary_loaded = false;     
-        lv_disp_load_scr(ui_ScreenHome); }, LV_EVENT_CLICKED, NULL);
-
-    lv_obj_t *home_lbl = lv_label_create(home_btn);
-    lv_label_set_text(home_lbl, "HOME");
-    lv_obj_center(home_lbl);
+    int healthPct = (totalComps > 0) ? (totalOk * 100) / totalComps : 0;
+    tft.setTextDatum(MR_DATUM);
+    tft.drawString(String(healthPct) + "% OK", 310, 224, 2);
 }
 
 void run_summary_app()
 {
-    if (!is_summary_loaded)
+    bool shouldCheck = !is_summary_loaded || (millis() - last_summary_refresh > 2000);
+
+    if (shouldCheck)
     {
-        build_summary_screen();
-        lv_disp_load_scr(summary_screen);
+        int totalOk = 0, totalQueue = 0, totalInact = 0, totalErr = 0, totalOther = 0;
+        for (auto &inst : monitorInstances)
+        {
+            for (auto &comp : inst.components)
+            {
+                if (comp.status == 1)      totalOk++;
+                else if (comp.status == 0) totalErr++;
+                else if (comp.status == 2) totalQueue++;
+                else if (comp.status == 3) totalInact++;
+                else                       totalOther++;
+            }
+        }
+        int instCount = (int)monitorInstances.size();
+
+        if (!is_summary_loaded ||
+            totalOk != prevOk ||
+            totalQueue != prevQueue ||
+            totalInact != prevInact ||
+            totalErr != prevErr ||
+            totalOther != prevOther ||
+            instCount != prevInst)
+        {
+            draw_summary_screen(totalOk, totalQueue, totalInact, totalErr, totalOther, instCount);
+            prevOk = totalOk;
+            prevQueue = totalQueue;
+            prevInact = totalInact;
+            prevErr = totalErr;
+            prevOther = totalOther;
+            prevInst = instCount;
+        }
+
         is_summary_loaded = true;
         last_summary_refresh = millis();
     }
 
-    // Auto-refresh the summary every 2 seconds to catch real-time BLE updates
-    if (millis() - last_summary_refresh > 2000)
+    // Check HOME button tap (top-right)
+    int16_t tx, ty;
+    if (get_mapped_touch(tx, ty))
     {
-        build_summary_screen();
-        last_summary_refresh = millis();
+        if (tx >= 250 && ty <= 38)
+        {
+            is_summary_loaded = false;
+            prevOk = prevQueue = prevInact = prevErr = prevOther = prevInst = -1;
+            currentApp = APP_HOME;
+            delay(200);
+        }
     }
 }
+*/
 
-// --- OPTIONAL BOOT INIT ---
-// Included so you can assign it in the myApps[] registry without compiler errors
+void run_summary_app()
+{
+    currentApp = APP_HOME;
+}
 void init_summary_app()
 {
-    // BLE handles real-time updates natively, so nothing needs to be fetched at boot!
+    // BLE handles real-time updates natively
 }
 
 #endif

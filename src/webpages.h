@@ -81,7 +81,7 @@ const char dashboardHTML[] PROGMEM = R"=====(
       teamSelect.innerHTML = '<option value="">-- Loading Teams... --</option>';
       
       try {
-        const response = await fetch(`https://www.thesportsdb.com/api/v1/json/1/lookuptable.php?l=${selectedLeague}`);
+        const response = await fetch(`https://www.thesportsdb.com/api/v1/json/123/lookuptable.php?l=${selectedLeague}`);
         const data = await response.json();
         
         teamSelect.innerHTML = '<option value="">-- Select Team --</option>';

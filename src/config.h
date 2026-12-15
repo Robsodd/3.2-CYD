@@ -22,16 +22,19 @@ enum AppState {
     APP_SYSTEM_STATS, 
 	APP_FOOTBALL,
 	APP_SUMMARY_MONITOR,
-	APP_CALIBRATION
+	APP_CALIBRATION,
+    APP_RADIO
 };
 
 // --- System Monitor Structures ---
 struct IrisComponent {
-    String name;
-    int status;
-    bool updatedThisCycle;
+  String name;
+  String ns;
+  int status;
+  bool updatedThisCycle;
+  uint32_t ignoreUntil = 0;
+  int ignoredStatus = -1;
 };
-
 struct IrisInstance {
     String name;
     uint16_t color;

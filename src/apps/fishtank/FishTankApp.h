@@ -3,76 +3,58 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <TFT_eSPI.h>
 #include <math.h>
-#include "lvgl.h"
+#include "Config.h"
 
-LV_IMG_DECLARE(background); 
+extern TFT_eSPI tft;
+extern AppState currentApp;
+extern bool fishtank_initialized;
+extern std::vector<IrisInstance> monitorInstances;
+extern bool get_mapped_touch(int16_t &outX, int16_t &outY);
 
 enum Species {
-    SPECIES_FISH = 0,
-    SPECIES_JELLYFISH = 1,
-    SPECIES_SEAHORSE = 2
+  SPECIES_FISH = 0,
+  SPECIES_JELLYFISH = 1,
+  SPECIES_SEAHORSE = 2
 };
 
 struct FishData {
-    lv_obj_t * container;
-    lv_obj_t * body;
-    lv_obj_t * part_a; 
-    lv_obj_t * part_b; 
-    lv_obj_t * part_c; 
-    lv_obj_t * part_d; 
-    lv_obj_t * eye;
-    lv_obj_t * pupil;
-
-    Species species;
-    float x, y;
-    float tx, ty;     
-    float speed;
-    bool facing_right;
-    
-    int base_w, base_h;
-    int anim_base_size;
-    float anim_tick;
-    float anim_speed;
+  Species species;
+  float x, y;
+  float tx, ty;
+  float speed;
+  bool facing_right;
+  int base_w, base_h;
+  float anim_tick;
+  float anim_speed;
 };
 
-int fish_zoom = 256; 
-int fish_count = 1;
+struct BubbleData {
+  float x, y;
+  int r;
+  float speed;
+  float phase;
+};
+
+static TFT_eSprite fishSpr = TFT_eSprite(&tft);
+static bool fish_sprite_ready = false;
+static uint32_t last_fish_frame = 0;
+
+int fish_zoom = 256;
+int fish_count = 3;
 String last_fed_date = "";
-FishData fishes[11]; 
-lv_obj_t *fishtank_screen = NULL;
-lv_timer_t *fish_master_timer = NULL;
+FishData fishes[11];
+BubbleData bubbles[6];
 
-// --- 7-Segment Clock Logic ---
-struct SevenSegmentDigit {
-    lv_obj_t * segs[7];
-};
-
-SevenSegmentDigit clock_h1, clock_h2, clock_m1, clock_m2;
+static int ft_hours = 0;
+static int ft_minutes = 0;
 bool clock_initialized = false;
 
-const uint8_t seg_map[10][7] = {
-    // A, B, C, D, E, F, G
-    {1, 1, 1, 1, 1, 1, 0}, // 0
-    {0, 1, 1, 0, 0, 0, 0}, // 1
-    {1, 1, 0, 1, 1, 0, 1}, // 2
-    {1, 1, 1, 1, 0, 0, 1}, // 3
-    {0, 1, 1, 0, 0, 1, 1}, // 4
-    {1, 0, 1, 1, 0, 1, 1}, // 5
-    {1, 0, 1, 1, 1, 1, 1}, // 6
-    {1, 1, 1, 0, 0, 0, 0}, // 7
-    {1, 1, 1, 1, 1, 1, 1}, // 8
-    {1, 1, 1, 1, 0, 1, 1}  // 9
-};
-
 void deinit_fish_app() {
-  if (fish_master_timer != NULL) {
-      lv_timer_del(fish_master_timer);
-      fish_master_timer = NULL;
-  }
-  if (fishtank_screen != NULL) {
-    lv_obj_del(fishtank_screen); 
-    fishtank_screen = NULL;
+  if (fish_sprite_ready) {
+    fishSpr.deleteSprite();
+    fish_sprite_ready = false;
   }
   clock_initialized = false;
 }
@@ -83,13 +65,13 @@ void process_fish_feeding(String currentDate) {
 
   last_fed_date = prefs.getString("last_fed", "");
   fish_zoom = prefs.getInt("zoom", 256);
-  fish_count = prefs.getInt("count", 1);
+  fish_count = prefs.getInt("count", 3);
 
   if (currentDate != last_fed_date && currentDate != "") {
     fish_zoom += 30;
     if (fish_zoom >= 512) {
       fish_zoom = 256;
-      if (fish_count < 11) fish_count++; 
+      if (fish_count < 11) fish_count++;
     }
     prefs.putString("last_fed", currentDate);
     prefs.putInt("zoom", fish_zoom);
@@ -98,370 +80,440 @@ void process_fish_feeding(String currentDate) {
   prefs.end();
 }
 
-// --- Segment Builders ---
-lv_obj_t * create_segment(lv_obj_t * parent, int x, int y, int w, int h) {
-    lv_obj_t * seg = lv_obj_create(parent);
-    lv_obj_remove_style_all(seg);
-    lv_obj_set_size(seg, w, h);
-    lv_obj_align(seg, LV_ALIGN_TOP_LEFT, x, y);
-    lv_obj_set_style_bg_color(seg, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_radius(seg, 6, 0); // Rounded pills
-    return seg;
-}
-
-void create_7seg_digit(lv_obj_t * parent, int offset_x, int offset_y, SevenSegmentDigit * digit) {
-    lv_obj_t * container = lv_obj_create(parent);
-    lv_obj_remove_style_all(container);
-    lv_obj_set_size(container, 60, 120);
-    lv_obj_align(container, LV_ALIGN_CENTER, offset_x, offset_y);
-
-    // Meticulously calculated to prevent any corner overlapping
-    digit->segs[0] = create_segment(container, 12, 0, 36, 12);   // A (Top)
-    digit->segs[1] = create_segment(container, 48, 12, 12, 42);  // B (Top Right)
-    digit->segs[2] = create_segment(container, 48, 66, 12, 42);  // C (Bot Right)
-    digit->segs[3] = create_segment(container, 12, 108, 36, 12); // D (Bottom)
-    digit->segs[4] = create_segment(container, 0, 66, 12, 42);   // E (Bot Left)
-    digit->segs[5] = create_segment(container, 0, 12, 12, 42);   // F (Top Left)
-    digit->segs[6] = create_segment(container, 12, 54, 36, 12);  // G (Middle)
-}
-
-void update_digit(SevenSegmentDigit * digit, int val) {
-    for(int i = 0; i < 7; i++) {
-        if(digit->segs[i] != NULL) {
-            // Set active segments to bright, inactive to a faint "ghost" outline
-            lv_obj_set_style_bg_opa(digit->segs[i], seg_map[val][i] ? 180 : 15, 0);
-        }
-    }
-}
-
-// Update this from your main loop/RTC logic
 void update_fishtank_time(int hours, int minutes) {
-    if (!clock_initialized) return;
-    
-    update_digit(&clock_h1, hours / 10);
-    update_digit(&clock_h2, hours % 10);
-    update_digit(&clock_m1, minutes / 10);
-    update_digit(&clock_m2, minutes % 10);
+  ft_hours = hours;
+  ft_minutes = minutes;
 }
 
-void create_bubble(lv_obj_t * parent, int start_x, int start_y, int size, int speed_ms) {
-    lv_obj_t * bubble = lv_obj_create(parent);
-    lv_obj_remove_style_all(bubble);
-    lv_obj_set_size(bubble, size, size);
-    lv_obj_set_style_border_color(bubble, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_width(bubble, 2, 0);
-    lv_obj_set_style_border_opa(bubble, 120, 0); 
-    lv_obj_set_style_radius(bubble, LV_RADIUS_CIRCLE, 0);
-    lv_obj_align(bubble, LV_ALIGN_TOP_LEFT, start_x, start_y);
-
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, bubble);
-    lv_anim_set_values(&a, start_y, start_y - 250);
-    lv_anim_set_time(&a, speed_ms);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
-    lv_anim_start(&a);
+// ==========================================
+// PROCEDURAL BACKGROUND & ENVIRONMENT
+// ==========================================
+static uint16_t getWaterColorAtY(int y) {
+  if (y < 45)  return tft.color565(0, 145, 255); // Bright surface blue
+  if (y < 95)  return tft.color565(0, 110, 255); // Upper-mid blue
+  if (y < 145) return tft.color565(0, 72, 220);  // Mid-deep blue
+  if (y < 190) return tft.color565(0, 40, 175);  // Deep blue
+  return tft.color565(0, 20, 120);               // Abyss blue
 }
 
-void set_creature_direction(int index, bool right) {
-    FishData &f = fishes[index];
-    f.facing_right = right;
-    int w = f.base_w;
-    int h = f.base_h;
-    
-    if (f.species == SPECIES_FISH) {
-        if (right) {
-            lv_obj_align(f.body, LV_ALIGN_RIGHT_MID, 0, 0);
-            lv_obj_align(f.part_a, LV_ALIGN_RIGHT_MID, -(w * 0.65), 0); 
-            lv_obj_align(f.part_b, LV_ALIGN_TOP_MID, w * 0.1, 0);       
-            lv_obj_align(f.part_c, LV_ALIGN_BOTTOM_MID, w * 0.1, 0);    
-            lv_obj_align(f.eye, LV_ALIGN_TOP_RIGHT, -w * 0.15, h * 0.15);
-            lv_obj_align(f.pupil, LV_ALIGN_RIGHT_MID, -2, 0);
-        } else {
-            lv_obj_align(f.body, LV_ALIGN_LEFT_MID, 0, 0);
-            lv_obj_align(f.part_a, LV_ALIGN_LEFT_MID, w * 0.65, 0); 
-            lv_obj_align(f.part_b, LV_ALIGN_TOP_MID, -w * 0.1, 0);
-            lv_obj_align(f.part_c, LV_ALIGN_BOTTOM_MID, -w * 0.1, 0);
-            lv_obj_align(f.eye, LV_ALIGN_TOP_LEFT, w * 0.15, h * 0.15);
-            lv_obj_align(f.pupil, LV_ALIGN_LEFT_MID, 2, 0);
-        }
-    } 
-    else if (f.species == SPECIES_SEAHORSE) {
-        if (right) {
-            lv_obj_align(f.body, LV_ALIGN_BOTTOM_MID, 0, -h * 0.1);
-            lv_obj_align(f.part_a, LV_ALIGN_BOTTOM_MID, 0, -h * 0.45);        
-            lv_obj_align(f.part_b, LV_ALIGN_BOTTOM_MID, w * 0.35, -h * 0.5);  
-            lv_obj_align(f.part_c, LV_ALIGN_BOTTOM_LEFT, w * 0.1, -h * 0.05); 
-            lv_obj_align(f.part_d, LV_ALIGN_BOTTOM_RIGHT, -w * 0.4, -h * 0.2); 
-            lv_obj_align(f.eye, LV_ALIGN_TOP_RIGHT, -w * 0.1, w * 0.1);
-            lv_obj_align(f.pupil, LV_ALIGN_RIGHT_MID, -1, 0);
-        } else {
-            lv_obj_align(f.body, LV_ALIGN_BOTTOM_MID, 0, -h * 0.1);
-            lv_obj_align(f.part_a, LV_ALIGN_BOTTOM_MID, 0, -h * 0.45); 
-            lv_obj_align(f.part_b, LV_ALIGN_BOTTOM_MID, -w * 0.35, -h * 0.5); 
-            lv_obj_align(f.part_c, LV_ALIGN_BOTTOM_RIGHT, -w * 0.1, -h * 0.05); 
-            lv_obj_align(f.part_d, LV_ALIGN_BOTTOM_LEFT, w * 0.4, -h * 0.2); 
-            lv_obj_align(f.eye, LV_ALIGN_TOP_LEFT, w * 0.1, w * 0.1); 
-            lv_obj_align(f.pupil, LV_ALIGN_LEFT_MID, 1, 0);
-        }
+static void drawAquariumBackground(uint32_t t) {
+  // 1. Layered blue water bands with gentle wavy transitions
+  for (int y = 0; y < 240; y++) {
+    int waveOffset = (int)(sin((t * 0.0015f) + (y * 0.05f)) * 4.0f);
+    fishSpr.drawFastHLine(0, y, 320, getWaterColorAtY(y + waveOffset));
+  }
+
+  // 2. Subtle angled sunbeams
+  uint16_t rayCol = tft.color565(40, 180, 255);
+  for (int i = 0; i < 3; i++) {
+    int topX = 35 + (i * 105) + (int)(sin((t * 0.0008f) + i * 2.0f) * 12.0f);
+    int topW = 14 + (i % 2) * 6;
+    int botX = topX + 38;
+    int botW = topW + 18;
+    int rayH = 75;
+
+    for (int y = 0; y < rayH; y += 2) {
+      int curX = map(y, 0, rayH, topX, botX);
+      int curW = map(y, 0, rayH, topW, botW);
+      if (y < 45 || (y % 4 == 0)) {
+        fishSpr.drawFastHLine(curX, y, curW, rayCol);
+      }
     }
+  }
+
+  // 3. Rippling water surface shimmer along the top
+  uint16_t surfBright = tft.color565(140, 225, 255);
+  uint16_t surfMid    = tft.color565(60, 185, 255);
+  for (int x = 0; x < 320; x++) {
+    int surfY = 5 + (int)(sin((x * 0.06f) + (t * 0.004f)) * 2.5f);
+    fishSpr.drawFastVLine(x, 0, surfY, surfMid);
+    fishSpr.drawPixel(x, surfY, surfBright);
+  }
+
+  // 4. Yellow sandy seabed
+  uint16_t sandMain   = tft.color565(245, 205, 55);
+  uint16_t sandBright = tft.color565(255, 235, 110);
+  uint16_t sandShade  = tft.color565(205, 160, 35);
+
+  for (int x = 0; x < 320; x++) {
+    int duneY = 210 + (int)(sin(x * 0.03f) * 5.0f + cos(x * 0.015f) * 4.0f);
+    fishSpr.drawFastVLine(x, duneY, 240 - duneY, sandMain);
+    fishSpr.drawPixel(x, duneY, sandBright);
+    fishSpr.drawPixel(x, duneY + 1, sandBright);
+  }
+
+  fishSpr.fillEllipse(45, 226, 5, 2, sandShade);
+  fishSpr.fillEllipse(130, 231, 6, 2, sandShade);
+  fishSpr.fillEllipse(215, 224, 4, 2, sandShade);
+  fishSpr.fillEllipse(285, 232, 5, 2, sandShade);
+
+  // 5. Swaying seaweed fronds
+  int weedX[4] = {24, 46, 272, 296};
+  int weedH[4] = {48, 34, 42, 54};
+  uint16_t weedCol = tft.color565(20, 165, 70);
+  for (int i = 0; i < 4; i++) {
+    int baseY = 216;
+    for (int s = 0; s < weedH[i]; s += 4) {
+      float sway = sin((t * 0.002f) + i + (s * 0.12f)) * (s * 0.12f);
+      fishSpr.fillCircle(weedX[i] + (int)sway, baseY - s, 3, weedCol);
+    }
+  }
 }
 
-void create_creature(int index, bool is_parent, int scale_pct, Species species) {
-    FishData &f = fishes[index];
-    f.species = species;
-    f.container = lv_obj_create(fishtank_screen);
-    lv_obj_remove_style_all(f.container);
-    
-    f.part_a = NULL; f.part_b = NULL; f.part_c = NULL; f.part_d = NULL;
-    f.eye = NULL; f.pupil = NULL;
+// ==========================================
+// 7-SEGMENT CLOCK (ACTIVE SEGMENTS ONLY)
+// ==========================================
+// Bit order: 0=A(Top), 1=B(TopR), 2=C(BotR), 3=D(Bot), 4=E(BotL), 5=F(TopL), 6=G(Mid)
+static const uint8_t segMap[10] = {
+  0b00111111, // 0
+  0b00000110, // 1
+  0b01011011, // 2
+  0b01001111, // 3
+  0b01100110, // 4
+  0b01101101, // 5
+  0b01111101, // 6
+  0b00000111, // 7
+  0b01111111, // 8
+  0b01101111  // 9
+};
 
-    int max_w = lv_disp_get_hor_res(NULL) - 60;
-    int max_h = lv_disp_get_ver_res(NULL) - 60;
-    f.x = 20 + rand() % (max_w > 0 ? max_w : 200);
-    f.y = 20 + rand() % (max_h > 0 ? max_h : 140);
-    f.tx = f.x;
-    f.ty = f.y;
-    f.anim_tick = rand() % 100;
+static void draw7SegDigit(int x, int y, int w, int h, int t, int digit, uint16_t col) {
+  if (digit < 0 || digit > 9) return;
+  uint8_t m = segMap[digit];
+  int halfH = h / 2;
+  int vSegH = halfH - t - (t / 2) - 1;
 
-    if (species == SPECIES_FISH) {
-        int w = (50 * scale_pct) / 100;
-        int h = (25 * scale_pct) / 100;
-        f.base_w = w; f.base_h = h; f.anim_base_size = w * 0.35;
-        f.speed = is_parent ? 1.0 : 1.6;
-        f.anim_speed = is_parent ? 0.2 : 0.3;
-        
-        lv_obj_set_size(f.container, w, h);
-        lv_color_t color_main = lv_color_hex(0xFF7B00); 
-        lv_color_t color_accent = lv_color_hex(0xFFB300);
-
-        f.part_a = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.part_a);
-        lv_obj_set_height(f.part_a, h * 0.7);
-        lv_obj_set_style_bg_color(f.part_a, color_accent, 0);
-        lv_obj_set_style_bg_opa(f.part_a, 255, 0);
-        lv_obj_set_style_radius(f.part_a, 8, 0);
-
-        f.part_b = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.part_b);
-        lv_obj_set_size(f.part_b, w * 0.35, h * 0.3);
-        lv_obj_set_style_bg_color(f.part_b, color_accent, 0);
-        lv_obj_set_style_bg_opa(f.part_b, 255, 0);
-        lv_obj_set_style_radius(f.part_b, 5, 0);
-        
-        f.part_c = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.part_c);
-        lv_obj_set_size(f.part_c, w * 0.35, h * 0.3);
-        lv_obj_set_style_bg_color(f.part_c, color_accent, 0);
-        lv_obj_set_style_bg_opa(f.part_c, 255, 0);
-        lv_obj_set_style_radius(f.part_c, 5, 0);
-
-        f.body = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.body);
-        lv_obj_set_size(f.body, w * 0.75, h);
-        lv_obj_set_style_bg_color(f.body, color_main, 0);
-        lv_obj_set_style_bg_opa(f.body, 255, 0);
-        lv_obj_set_style_radius(f.body, LV_RADIUS_CIRCLE, 0);
-
-    } 
-    else if (species == SPECIES_JELLYFISH) {
-        int w = (50 * scale_pct) / 100;
-        int h = (60 * scale_pct) / 100;
-        f.base_w = w; f.base_h = h; f.anim_base_size = w;
-        f.speed = 0.6; 
-        f.anim_speed = 0.1;
-        
-        lv_obj_set_size(f.container, w, h);
-        lv_color_t color_main = lv_color_hex(0xFF66FF);
-
-        f.part_a = lv_obj_create(f.container);
-        f.part_b = lv_obj_create(f.container);
-        f.part_c = lv_obj_create(f.container);
-        lv_obj_t* tentacles[] = {f.part_a, f.part_b, f.part_c};
-        
-        for (int i=0; i<3; i++) {
-            lv_obj_remove_style_all(tentacles[i]);
-            lv_obj_set_size(tentacles[i], w * 0.15, h * 0.6);
-            lv_obj_set_style_bg_color(tentacles[i], color_main, 0);
-            lv_obj_set_style_bg_opa(tentacles[i], 150, 0);
-            lv_obj_set_style_radius(tentacles[i], LV_RADIUS_CIRCLE, 0);
-            lv_obj_align(tentacles[i], LV_ALIGN_BOTTOM_MID, (i - 1) * (w * 0.25), 0);
-        }
-
-        f.body = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.body);
-        lv_obj_set_size(f.body, w, h * 0.6);
-        lv_obj_set_style_bg_color(f.body, color_main, 0);
-        lv_obj_set_style_bg_opa(f.body, 200, 0);
-        lv_obj_set_style_radius(f.body, LV_RADIUS_CIRCLE, 0);
-        lv_obj_align(f.body, LV_ALIGN_TOP_MID, 0, 0);
-    }
-    else if (species == SPECIES_SEAHORSE) {
-        int w = (40 * scale_pct) / 100;
-        int h = (80 * scale_pct) / 100;
-        f.base_w = w; f.base_h = h; f.anim_base_size = h;
-        f.speed = 0.8;
-        f.anim_speed = 0.15;
-        
-        lv_obj_set_size(f.container, w, h);
-        lv_color_t color_main = lv_color_hex(0x00FF88); 
-
-        f.body = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.body);
-        lv_obj_set_size(f.body, w * 0.6, h * 0.5);
-        lv_obj_set_style_bg_color(f.body, color_main, 0);
-        lv_obj_set_style_bg_opa(f.body, 255, 0);
-        lv_obj_set_style_radius(f.body, LV_RADIUS_CIRCLE, 0);
-
-        f.part_a = lv_obj_create(f.container); 
-        lv_obj_remove_style_all(f.part_a);
-        lv_obj_set_size(f.part_a, w * 0.7, w * 0.7);
-        lv_obj_set_style_bg_color(f.part_a, color_main, 0);
-        lv_obj_set_style_bg_opa(f.part_a, 255, 0);
-        lv_obj_set_style_radius(f.part_a, LV_RADIUS_CIRCLE, 0);
-
-        f.part_b = lv_obj_create(f.container); 
-        lv_obj_remove_style_all(f.part_b);
-        lv_obj_set_size(f.part_b, w * 0.4, h * 0.1);
-        lv_obj_set_style_bg_color(f.part_b, color_main, 0);
-        lv_obj_set_style_bg_opa(f.part_b, 255, 0);
-        lv_obj_set_style_radius(f.part_b, LV_RADIUS_CIRCLE, 0);
-
-        f.part_c = lv_obj_create(f.container);
-        lv_obj_remove_style_all(f.part_c);
-        lv_obj_set_size(f.part_c, w * 0.4, w * 0.4);
-        lv_obj_set_style_bg_color(f.part_c, color_main, 0);
-        lv_obj_set_style_bg_opa(f.part_c, 255, 0);
-        lv_obj_set_style_radius(f.part_c, LV_RADIUS_CIRCLE, 0);
-        
-        f.part_d = lv_obj_create(f.container); 
-        lv_obj_remove_style_all(f.part_d);
-        lv_obj_set_height(f.part_d, h * 0.3);
-        lv_obj_set_style_bg_color(f.part_d, color_main, 0);
-        lv_obj_set_style_bg_opa(f.part_d, 255, 0);
-        lv_obj_set_style_radius(f.part_d, 5, 0);
-    }
-
-    if (species != SPECIES_JELLYFISH) {
-        f.eye = lv_obj_create(f.species == SPECIES_FISH ? f.body : f.part_a);
-        lv_obj_remove_style_all(f.eye);
-        lv_obj_set_size(f.eye, f.base_w * 0.18, f.base_w * 0.18);
-        lv_obj_set_style_bg_color(f.eye, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_bg_opa(f.eye, 255, 0);
-        lv_obj_set_style_radius(f.eye, LV_RADIUS_CIRCLE, 0);
-        
-        f.pupil = lv_obj_create(f.eye);
-        lv_obj_remove_style_all(f.pupil);
-        lv_obj_set_size(f.pupil, f.base_w * 0.08, f.base_w * 0.08);
-        lv_obj_set_style_bg_color(f.pupil, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_bg_opa(f.pupil, 255, 0);
-        lv_obj_set_style_radius(f.pupil, LV_RADIUS_CIRCLE, 0);
-    }
-
-    set_creature_direction(index, true); 
+  if (m & (1 << 0)) fishSpr.fillRoundRect(x + t + 1, y, w - 2 * t - 2, t, 3, col);                      // A (Top)
+  if (m & (1 << 1)) fishSpr.fillRoundRect(x + w - t, y + t + 1, t, vSegH, 3, col);                      // B (Top-Right)
+  if (m & (1 << 2)) fishSpr.fillRoundRect(x + w - t, y + halfH + (t / 2) + 1, t, vSegH, 3, col);        // C (Bot-Right)
+  if (m & (1 << 3)) fishSpr.fillRoundRect(x + t + 1, y + h - t, w - 2 * t - 2, t, 3, col);              // D (Bottom)
+  if (m & (1 << 4)) fishSpr.fillRoundRect(x, y + halfH + (t / 2) + 1, t, vSegH, 3, col);                // E (Bot-Left)
+  if (m & (1 << 5)) fishSpr.fillRoundRect(x, y + t + 1, t, vSegH, 3, col);                              // F (Top-Left)
+  if (m & (1 << 6)) fishSpr.fillRoundRect(x + t + 1, y + halfH - (t / 2), w - 2 * t - 2, t, 3, col);    // G (Middle)
 }
 
-void fish_master_timer_cb(lv_timer_t * timer) {
-    int max_w = lv_disp_get_hor_res(NULL);
-    int max_h = lv_disp_get_ver_res(NULL);
+static void drawAquariumClock() {
+  uint16_t digitCol = TFT_WHITE;
+  int dW = 48, dH = 88, thick = 8;
+  int startX = 41, startY = 72; // Centered horizontally & vertically in the water
 
-    for(int i = 0; i < fish_count; i++) {
-        FishData &f = fishes[i];
-        if (!f.container) continue;
+  int h1 = (ft_hours / 10) % 10;
+  int h2 = ft_hours % 10;
+  int m1 = (ft_minutes / 10) % 10;
+  int m2 = ft_minutes % 10;
 
-        float dx = f.tx - f.x;
-        float dy = f.ty - f.y;
-        float dist = sqrt(dx * dx + dy * dy);
-        
-        if (dist < 5.0) {
-            f.tx = 20 + (rand() % (max_w > 60 ? max_w - 60 : 200));
-            if (f.species == SPECIES_JELLYFISH) {
-                f.tx = f.x + ((rand() % 40) - 20); 
-                f.ty = 20 + (rand() % (max_h > 60 ? max_h - 60 : 200));
-            } else {
-                f.ty = f.y + ((rand() % 40) - 20);
-                if (f.ty < 20) f.ty = 20;
-                if (f.ty > max_h - 40) f.ty = max_h - 40;
-            }
-            
-            bool new_dir = f.tx > f.x;
-            if (new_dir != f.facing_right) {
-                set_creature_direction(i, new_dir);
-            }
-        } else {
-            f.x += (dx / dist) * f.speed;
-            f.y += (dy / dist) * f.speed;
-            lv_obj_set_pos(f.container, (int)f.x, (int)f.y);
-        }
+  draw7SegDigit(startX,       startY, dW, dH, thick, h1, digitCol);
+  draw7SegDigit(startX + 58,  startY, dW, dH, thick, h2, digitCol);
 
-        f.anim_tick += f.anim_speed;
-        if (f.species == SPECIES_FISH) {
-            int wag_w = f.anim_base_size - abs(sin(f.anim_tick) * (f.anim_base_size * 0.6));
-            lv_obj_set_width(f.part_a, wag_w);
-        } 
-        else if (f.species == SPECIES_JELLYFISH) {
-            int pulse_w = f.anim_base_size - abs(sin(f.anim_tick) * (f.anim_base_size * 0.2));
-            lv_obj_set_width(f.body, pulse_w);
-        }
-        else if (f.species == SPECIES_SEAHORSE) {
-            int bob_y = f.y + (sin(f.anim_tick) * 4);
-            lv_obj_set_y(f.container, bob_y);
-            
-            if (f.part_d) {
-                int fin_w = (f.base_w * 0.3) - abs(sin(f.anim_tick * 1.5) * (f.base_w * 0.25));
-                lv_obj_set_width(f.part_d, fin_w);
-            }
-        }
-    }
+    fishSpr.fillCircle(160, startY + 28, 4, digitCol);
+    fishSpr.fillCircle(160, startY + 60, 4, digitCol);
+    //   // Blinking colon
+    //   if ((millis() / 500) % 2 == 0) {
+    //     fishSpr.fillCircle(160, startY + 28, 4, digitCol);
+    //     fishSpr.fillCircle(160, startY + 60, 4, digitCol);
+    //   }
+
+  draw7SegDigit(startX + 132, startY, dW, dH, thick, m1, digitCol);
+  draw7SegDigit(startX + 190, startY, dW, dH, thick, m2, digitCol);
 }
 
+// ==========================================
+// CREATURES & BUBBLES
+// ==========================================
+static void initCreature(int index, bool is_parent, int scale_pct, Species species) {
+  FishData &f = fishes[index];
+  f.species = species;
+  f.x = 30 + (rand() % 240);
+  f.y = 35 + (rand() % 140);
+  f.tx = f.x;
+  f.ty = f.y;
+  f.facing_right = (rand() % 2) == 0;
+  f.anim_tick = rand() % 100;
+
+  if (species == SPECIES_FISH) {
+    f.base_w = (44 * scale_pct) / 100;
+    f.base_h = (22 * scale_pct) / 100;
+    f.speed = is_parent ? 1.1f : 1.6f;
+    f.anim_speed = is_parent ? 0.22f : 0.30f;
+  } else if (species == SPECIES_JELLYFISH) {
+    f.base_w = (36 * scale_pct) / 100;
+    f.base_h = (44 * scale_pct) / 100;
+    f.speed = 0.6f;
+    f.anim_speed = 0.12f;
+  } else {
+    f.base_w = (26 * scale_pct) / 100;
+    f.base_h = (52 * scale_pct) / 100;
+    f.speed = 0.8f;
+    f.anim_speed = 0.16f;
+  }
+}
+
+static void drawCreature(const FishData &f) {
+  int cx = (int)f.x;
+  int cy = (int)f.y;
+  int dir = f.facing_right ? 1 : -1;
+
+  if (f.species == SPECIES_FISH) {
+    uint16_t mainCol = tft.color565(255, 123, 0);
+    uint16_t accCol  = tft.color565(255, 185, 0);
+    int rx = f.base_w / 2;
+    int ry = f.base_h / 2;
+    int wag = (int)(sin(f.anim_tick) * (ry * 0.45f));
+
+    // Tail fin
+    int tailBaseX = cx - dir * (rx - 2);
+    int tailTipX  = cx - dir * (rx + (f.base_w / 3));
+    fishSpr.fillTriangle(tailBaseX, cy, tailTipX, cy - ry + wag, tailTipX, cy + ry + wag, accCol);
+
+    // Top & bottom fins
+    fishSpr.fillEllipse(cx - dir * 2, cy - ry, rx / 2, ry / 3, accCol);
+    fishSpr.fillEllipse(cx - dir * 2, cy + ry, rx / 3, ry / 4, accCol);
+
+    // Body
+    fishSpr.fillEllipse(cx, cy, rx, ry, mainCol);
+
+    // Eye
+    int eyeX = cx + dir * (rx / 2);
+    int eyeY = cy - (ry / 4);
+    fishSpr.fillCircle(eyeX, eyeY, max(2, f.base_h / 6), TFT_WHITE);
+    fishSpr.fillCircle(eyeX + dir, eyeY, max(1, f.base_h / 12), TFT_BLACK);
+  }
+  else if (f.species == SPECIES_JELLYFISH) {
+    uint16_t bellCol = tft.color565(255, 105, 255);
+    uint16_t tentCol = tft.color565(200, 100, 230);
+    int pulse = (int)(sin(f.anim_tick) * 3.0f);
+    int rx = (f.base_w / 2) + pulse;
+    int ry = (f.base_h / 3) - (pulse / 2);
+
+    // Tentacles
+    for (int i = -1; i <= 1; i++) {
+      int tx = cx + i * (f.base_w / 4);
+      int wave = (int)(sin(f.anim_tick + i) * 3.0f);
+      fishSpr.drawLine(tx, cy, tx + wave, cy + (f.base_h / 2), tentCol);
+      fishSpr.drawLine(tx + 1, cy, tx + wave + 1, cy + (f.base_h / 2), tentCol);
+    }
+
+    // Bell
+    fishSpr.fillEllipse(cx, cy, rx, ry, bellCol);
+  }
+  else if (f.species == SPECIES_SEAHORSE) {
+    uint16_t bodyCol = tft.color565(0, 235, 130);
+    int bobY = cy + (int)(sin(f.anim_tick) * 4.0f);
+    int headY = bobY - (f.base_h / 4);
+
+    // Fluttering back fin
+    int finW = 4 + (int)abs(sin(f.anim_tick * 1.5f) * 4.0f);
+    fishSpr.fillRoundRect(cx - dir * (f.base_w / 2), bobY - 4, finW, 12, 2, tft.color565(120, 255, 190));
+
+    // Torso, head, snout, curled tail
+    fishSpr.fillEllipse(cx, bobY + 2, f.base_w / 3, f.base_h / 4, bodyCol);
+    fishSpr.fillCircle(cx, headY, f.base_w / 3, bodyCol);
+    fishSpr.fillRoundRect(dir > 0 ? cx : cx - 12, headY - 2, 12, 5, 2, bodyCol);
+    fishSpr.fillCircle(cx - dir * 3, bobY + (f.base_h / 3), f.base_w / 5, bodyCol);
+
+    // Eye
+    fishSpr.fillCircle(cx + dir * 2, headY - 1, 2, TFT_WHITE);
+    fishSpr.drawPixel(cx + dir * 3, headY - 1, TFT_BLACK);
+  }
+}
+
+static void updateAndDrawBubbles(uint32_t t) {
+  uint16_t bubCol = tft.color565(190, 240, 255);
+  for (int i = 0; i < 6; i++) {
+    bubbles[i].y -= bubbles[i].speed;
+    if (bubbles[i].y < -10) {
+      bubbles[i].y = 225 + (rand() % 20);
+      bubbles[i].x = 20 + (rand() % 280);
+    }
+    int drawX = (int)(bubbles[i].x + sin((t * 0.003f) + bubbles[i].phase) * 4.0f);
+    fishSpr.drawCircle(drawX, (int)bubbles[i].y, bubbles[i].r, bubCol);
+  }
+}
+
+// ==========================================
+// TOP-RIGHT TIE STATUS BADGES & HOME BUTTON
+// ==========================================
+static void drawTieBadge(int rightX, int y, int count, uint16_t bgCol, uint16_t txtCol, int &outWidth)
+{
+  String txt = String(count);
+  int w = max(24, (int)txt.length() * 8 + 12);
+  int x = rightX - w;
+
+  fishSpr.fillRoundRect(x, y, w, 18, 9, bgCol);
+  fishSpr.setTextColor(txtCol, bgCol);
+  fishSpr.setTextDatum(MC_DATUM);
+  fishSpr.drawString(txt, x + (w / 2), y + 9, 1);
+
+  outWidth = w;
+}
+
+static void drawFishOverlay()
+{
+  // --- Epic Radar TIE Viewer Palette ---
+  uint16_t greenCol  = tft.color565(0, 200, 81);    // #00C851 - OK / CONNECTED / ACTIVE (1)
+  uint16_t redCol    = tft.color565(255, 68, 68);   // #ff4444 - ERROR / DISCONNECTED (0)
+  uint16_t purpleCol = tft.color565(153, 0, 204);   // #9900cc - QUEUEING / RETRY (2)
+  uint16_t grayCol   = tft.color565(158, 158, 158); // #9e9e9e - INACTIVE / DISABLED (3)
+  uint16_t yellowCol = tft.color565(255, 255, 0);   // #ffff00 - OTHER / UNKNOWN (4)
+  uint16_t cyanCol   = tft.color565(0, 180, 216);   // #00B4D8 - IGNORED / SNOOZED (5)
+  uint16_t btnBg     = tft.color565(30, 35, 42);
+
+  // --- Home Button (Top-Right) ---
+  fishSpr.fillRoundRect(268, 4, 48, 18, 6, btnBg);
+  fishSpr.drawRoundRect(268, 4, 48, 18, 6, tft.color565(80, 90, 105));
+  fishSpr.setTextColor(TFT_WHITE, btnBg);
+  fishSpr.setTextDatum(MC_DATUM);
+  fishSpr.drawString("HOME", 292, 13, 1);
+
+  // --- Tally Component Statuses (excluding snoozed items from active alerts) ---
+  int totalErr = 0, totalQueue = 0, totalInact = 0, totalOk = 0, totalOther = 0, totalIgnored = 0;
+  uint32_t now = millis();
+
+  for (auto &inst : monitorInstances)
+  {
+    for (auto &comp : inst.components)
+    {
+      bool isIgnored = (comp.ignoreUntil != 0) &&
+                       (comp.status == comp.ignoredStatus) &&
+                       (comp.ignoreUntil == 0xFFFFFFFFUL || (int32_t)(now - comp.ignoreUntil) < 0);
+
+      if (isIgnored)             totalIgnored++;
+      else if (comp.status == 1) totalOk++;
+      else if (comp.status == 0) totalErr++;
+      else if (comp.status == 2) totalQueue++;
+      else if (comp.status == 3) totalInact++;
+      else                       totalOther++;
+    }
+  }
+
+  // --- Draw Active Status Pills Right-to-Left (Left of HOME) ---
+  int cursorX = 262;
+  int badgeW = 0;
+
+  if (totalOk > 0) {
+    drawTieBadge(cursorX, 4, totalOk, greenCol, TFT_BLACK, badgeW);
+    cursorX -= (badgeW + 4);
+  }
+  if (totalInact > 0) {
+    drawTieBadge(cursorX, 4, totalInact, grayCol, TFT_BLACK, badgeW);
+    cursorX -= (badgeW + 4);
+  }
+  if (totalIgnored > 0) {
+    drawTieBadge(cursorX, 4, totalIgnored, cyanCol, TFT_BLACK, badgeW);
+    cursorX -= (badgeW + 4);
+  }
+  if (totalOther > 0) {
+    drawTieBadge(cursorX, 4, totalOther, yellowCol, TFT_BLACK, badgeW);
+    cursorX -= (badgeW + 4);
+  }
+  if (totalQueue > 0) {
+    drawTieBadge(cursorX, 4, totalQueue, purpleCol, TFT_WHITE, badgeW);
+    cursorX -= (badgeW + 4);
+  }
+  if (totalErr > 0) {
+    drawTieBadge(cursorX, 4, totalErr, redCol, TFT_WHITE, badgeW);
+  }
+}
+
+// ==========================================
+// PUBLIC APP LIFECYCLE
+// ==========================================
 void init_fish_app(String currentDateString) {
   deinit_fish_app();
   process_fish_feeding(currentDateString);
 
-  fishtank_screen = lv_obj_create(NULL);
-  lv_obj_clear_flag(fishtank_screen, LV_OBJ_FLAG_SCROLLABLE);
+  fishSpr.setColorDepth(8);
+  fish_sprite_ready = (fishSpr.createSprite(320, 240) != nullptr);
 
-  // 1. Draw Background First
-  lv_obj_t *ship_bg = lv_img_create(fishtank_screen);
-  lv_img_set_src(ship_bg, &background);
-  lv_obj_align(ship_bg, LV_ALIGN_CENTER, 0, 0);
+  for (int i = 0; i < 6; i++) {
+    bubbles[i].x = 20 + (rand() % 280);
+    bubbles[i].y = rand() % 240;
+    bubbles[i].r = 2 + (rand() % 4);
+    bubbles[i].speed = 0.6f + ((rand() % 10) * 0.1f);
+    bubbles[i].phase = (rand() % 628) / 100.0f;
+  }
 
-  // 2. Draw 7-Segment Clock (Width nicely distributed across the 320px screen)
-  create_7seg_digit(fishtank_screen, -110, 0, &clock_h1);
-  create_7seg_digit(fishtank_screen, -40, 0, &clock_h2);
-  
-  // Colon Dots
-  lv_obj_t * dot_top = create_segment(fishtank_screen, 0, 0, 12, 12);
-  lv_obj_align(dot_top, LV_ALIGN_CENTER, 0, -20);
-  lv_obj_set_style_bg_opa(dot_top, 180, 0);
-  
-  lv_obj_t * dot_bot = create_segment(fishtank_screen, 0, 0, 12, 12);
-  lv_obj_align(dot_bot, LV_ALIGN_CENTER, 0, 20);
-  lv_obj_set_style_bg_opa(dot_bot, 180, 0);
-
-  create_7seg_digit(fishtank_screen, 40, 0, &clock_m1);
-  create_7seg_digit(fishtank_screen, 110, 0, &clock_m2);
-  clock_initialized = true;
-
-  // Initialize clock out of the gate with blank 0s
-  update_fishtank_time(0, 0);
-
-  // 3. Draw Bubbles and Fish 
-  create_bubble(fishtank_screen, 40, 300, 8, 4000);
-  create_bubble(fishtank_screen, 180, 320, 12, 5500);
-  create_bubble(fishtank_screen, 260, 280, 6, 3000);
-
-  fish_count = 3; 
   int parent_scale = (fish_zoom * 100) / 256;
-  
-  create_creature(0, true, parent_scale, SPECIES_FISH);
-  create_creature(1, false, 100, SPECIES_JELLYFISH);
-  create_creature(2, false, 100, SPECIES_SEAHORSE);
+  initCreature(0, true, parent_scale, SPECIES_FISH);
+  initCreature(1, false, 100, SPECIES_JELLYFISH);
+  initCreature(2, false, 100, SPECIES_SEAHORSE);
+  for (int i = 3; i < fish_count && i < 11; i++) {
+    initCreature(i, false, 75, (Species)(i % 3));
+  }
 
-  fish_master_timer = lv_timer_create(fish_master_timer_cb, 30, NULL);
-  lv_disp_load_scr(fishtank_screen);
+  clock_initialized = true;
+}
+
+void run_fish_app() {
+  if (!fish_sprite_ready) return;
+
+  // Handle Top-Right Touches (HOME & TIE Status shortcut)
+  int16_t tx, ty;
+  if (get_mapped_touch(tx, ty))
+  {
+    if (ty <= 28)
+    {
+      if (tx >= 265)
+      {
+        // Top-right HOME button
+        deinit_fish_app();
+        fishtank_initialized = false;
+        currentApp = APP_HOME;
+        delay(200);
+        return;
+      }
+      else if (tx >= 110)
+      {
+        // TIE status badges -> Unified System Summary / Monitor
+        deinit_fish_app();
+        fishtank_initialized = false;
+        currentApp = APP_SYSTEM_STATS;
+        delay(200);
+        return;
+      }
+    }
+  }
+
+  uint32_t now = millis();
+  if (now - last_fish_frame < 33) return; // ~30 FPS cap
+  last_fish_frame = now;
+
+  // 1. Background & Clock
+  drawAquariumBackground(now);
+  drawAquariumClock();
+
+  // 2. Bubbles
+  updateAndDrawBubbles(now);
+
+  // 3. Update & Draw Creatures
+  for (int i = 0; i < fish_count && i < 11; i++) {
+    FishData &f = fishes[i];
+    float dx = f.tx - f.x;
+    float dy = f.ty - f.y;
+    float dist = sqrt(dx * dx + dy * dy);
+
+    if (dist < 6.0f) {
+      if (f.species == SPECIES_JELLYFISH) {
+        f.tx = constrain(f.x + ((rand() % 50) - 25), 30.0f, 290.0f);
+        f.ty = 40 + (rand() % 140);
+      } else {
+        f.tx = 30 + (rand() % 260);
+        f.ty = constrain(f.y + ((rand() % 50) - 25), 35.0f, 185.0f);
+      }
+      f.facing_right = (f.tx >= f.x);
+    } else {
+      f.x += (dx / dist) * f.speed;
+      f.y += (dy / dist) * f.speed;
+    }
+
+    f.anim_tick += f.anim_speed;
+    drawCreature(f);
+  }
+
+  // 4. Top-Right TIE Status Badges & HOME Button
+  drawFishOverlay();
+
+  fishSpr.pushSprite(0, 0);
 }
 
 void trigger_eating() { /* Optional expansion */ }
