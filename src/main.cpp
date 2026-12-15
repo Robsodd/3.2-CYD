@@ -11,6 +11,7 @@
 #include <time.h>
 #include "Audio.h"
 
+#include "SDManager.h"
 #include "Config.h"
 #include "webpages.h"
 
@@ -486,7 +487,7 @@ void setup() {
   Serial.begin(115200);
   delay(1000);
   Serial.println("\n=== NEW TFT_eSPI FIRMWARE BOOTING ===");
-
+  initSDManager();
   pinMode(AUDIO_ENABLE_PIN, OUTPUT);
   digitalWrite(AUDIO_ENABLE_PIN, HIGH);
   playStartupSound();
