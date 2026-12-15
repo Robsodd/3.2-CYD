@@ -82,15 +82,14 @@ struct AppItem {
 };
 
 AppItem myApps[] = {
-  {APP_FISH_TANK, "Fish Tank", "en_fish", true, nullptr},
-  {APP_LED_CONTROLLER, "LED Controller", "en_led", true, nullptr},
-  {APP_WEATHER, "Live Weather", "en_wea", true, init_weather_app},
-  {APP_FOOTBALL, "League Table", "en_ftb", true, init_football_app},
-  {APP_SYSTEM_STATS, "Sys Monitor", "en_sys", true, nullptr},
-  {APP_SUMMARY_MONITOR, "Global Summary", "en_sum", true, nullptr},
-  {APP_CALIBRATION, "Calibration", "en_cal", true, nullptr},
-  {APP_RADIO, "Internet Radio", "en_rad", true, nullptr},
-  {APP_HEADER_SETTINGS, "Header Cfg", "app_hdr", true}
+  {APP_FISH_TANK,       "Fish Tank",      "en_fish", true,  nullptr},
+  {APP_LED_CONTROLLER,  "LED Controller", "en_led",  true,  nullptr},
+  {APP_WEATHER,         "Live Weather",   "en_wea",  true,  init_weather_app},
+  {APP_FOOTBALL,        "League Table",   "en_ftb",  true,  init_football_app},
+  {APP_SYSTEM_STATS,    "Sys Monitor",    "en_sys",  true,  init_monitor_app},
+  {APP_CALIBRATION,     "Calibration",    "en_cal",  true,  nullptr},
+  {APP_RADIO,           "Internet Radio", "en_rad",  true,  nullptr},
+  {APP_HEADER_SETTINGS, "Header Cfg",     "app_hdr", true,  nullptr}
 };
 
 const int numApps = sizeof(myApps) / sizeof(myApps[0]);
@@ -522,6 +521,9 @@ void setup() {
   live_calData[3] = preferences.getInt("cal_y1", 5100);
 
   int savedApp = preferences.getInt("last_app", (int)APP_HOME);
+  for (int i = 0; i < numApps; i++) {
+    myApps[i].enabled = preferences.getBool(myApps[i].prefKey, myApps[i].enabled);
+  }
   preferences.end();
 
   if (!isCalibrated) {
@@ -560,7 +562,7 @@ void setup() {
 
   init_web_server();
   Serial.println("[9] Web server started. Entering loop()...");
-  playErrorSound();
+  //playErrorSound();
 }
 
 void checkLongPressCalibration()
