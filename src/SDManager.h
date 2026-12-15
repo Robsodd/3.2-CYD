@@ -11,23 +11,62 @@
 #define SD_MISO 19
 #define SD_MOSI 23
 
-static SPIClass sdSPI(VSPI);
 static bool sdMounted = false;
 
+static bool mountSDInternal() {
+    pinMode(SD_CS, OUTPUT);
+    digitalWrite(SD_CS, HIGH);
+    pinMode(SD_MISO, INPUT_PULLUP);
 
-bool initSDManager()
-{
-    sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-    if (!SD.begin(SD_CS, sdSPI)) {
-        Serial.println("[SD] Mount failed or no card inserted.");
+    SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+    if (!SD.begin(SD_CS, SPI, 4000000)) {
+        sdMounted = false;
+        return false;
+    }
+
+    uint8_t cardType = SD.cardType();
+    if (cardType == CARD_NONE) {
+        SD.end();
         sdMounted = false;
         return false;
     }
 
     sdMounted = true;
-    Serial.println("[SD] Mounted successfully.");
-
     return true;
+}
+
+void initSDManager() {
+    if (!mountSDInternal()) {
+        Serial.println("[SD] Mount FAILED");
+        return;
+    }
+
+    uint64_t sizeMB = SD.cardSize() / (1024ULL * 1024ULL);
+    Serial.printf("[SD] Mounted OK | Type=%u | Size=%llu MB\n", SD.cardType(), sizeMB);
+
+    // Dump root directory on boot to confirm folder names & readable FAT table
+    File root = SD.open("/");
+    if (root && root.isDirectory()) {
+        Serial.println("[SD] Root contents:");
+        File f = root.openNextFile();
+        while (f) {
+            Serial.printf("     %s %s\n", f.isDirectory() ? "[DIR]" : "[FILE]", f.name());
+            f.close();
+            f = root.openNextFile();
+        }
+        root.close();
+    } else {
+        Serial.println("[SD] WARNING: Mounted, but failed to open '/'");
+    }
+}
+
+bool remountSD() {
+    Serial.println("[SD] Attempting remount...");
+    SD.end();
+    delay(50);
+    bool ok = mountSDInternal();
+    Serial.println(ok ? "[SD] Remount OK" : "[SD] Remount FAILED");
+    return ok;
 }
 
 bool isSDReady() { return sdMounted; }
@@ -39,7 +78,16 @@ std::vector<String> getAllFiles(const char *dirPath, const char *extFilter = "")
     if (!sdMounted) return results;
 
     File dir = SD.open(dirPath);
-    if (!dir || !dir.isDirectory()) return results;
+    if (!dir || !dir.isDirectory()) {
+        // Retry once in case a power dip knocked the card out of SPI mode
+        if (dir) dir.close();
+        if (!remountSD()) return results;
+        dir = SD.open(dirPath);
+        if (!dir || !dir.isDirectory()) {
+            if (dir) dir.close();
+            return results;
+        }
+    }
 
     String filterLower = String(extFilter);
     filterLower.toLowerCase();
@@ -80,6 +128,46 @@ String readTextFile(const char *filePath)
     String content = f.readString();
     f.close();
     return content;
+}
+
+static void mkdirRecursive(const char *path)
+{
+    String fullPath = String(path);
+    int start = 0;
+
+    while (start < (int)fullPath.length()) {
+        int slash = fullPath.indexOf('/', start + 1);
+        if (slash == -1) slash = fullPath.length();
+
+        String current = fullPath.substring(0, slash);
+        if (current.length() > 0 && !SD.exists(current)) {
+            SD.mkdir(current);
+        }
+        start = slash;
+    }
+}
+
+bool writeTextFile(const char *filePath, const String &content)
+{
+    if (!sdMounted || strlen(filePath) == 0) return false;
+
+    String pathStr = String(filePath);
+    int lastSlash = pathStr.lastIndexOf('/');
+    if (lastSlash > 0) {
+        String dir = pathStr.substring(0, lastSlash);
+        if (!SD.exists(dir)) {
+            mkdirRecursive(dir.c_str());
+        }
+    }
+
+    File f = SD.open(filePath, FILE_WRITE);
+    if (!f) {
+        Serial.printf("[SD] Failed to open for write: %s\n", filePath);
+        return false;
+    }
+    f.print(content);
+    f.close();
+    return true;
 }
 
 #endif

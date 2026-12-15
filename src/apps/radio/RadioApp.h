@@ -15,6 +15,13 @@ extern bool get_mapped_touch(int16_t &outX, int16_t &outY);
 
 bool radio_initialized = false;
 
+void draw_radio_icon(int cx, int cy, uint16_t col, uint16_t bg) {
+    tft.fillCircle(cx, cy + 4, 2, col);
+    tft.drawCircle(cx, cy + 4, 5, col);
+    tft.drawCircle(cx, cy + 4, 8, col);
+    tft.fillRect(cx - 9, cy + 5, 19, 6, bg); // Mask bottom half into signal arcs
+}
+
 static void draw_radio_screen()
 {
     uint16_t bgCol   = tft.color565(18, 18, 18);   // #121212

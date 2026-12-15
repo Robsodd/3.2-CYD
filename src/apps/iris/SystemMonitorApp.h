@@ -6,6 +6,7 @@
 #include <TFT_eSPI.h>
 #include <Preferences.h>
 #include "Config.h"
+#include "HeaderBar.h"
 
 extern TFT_eSPI tft;
 extern Preferences preferences;
@@ -14,7 +15,7 @@ extern String currentBrowserTime;
 extern uint32_t lastBleDataTime;
 extern bool get_mapped_touch(int16_t &outX, int16_t &outY);
 
-// --- Monitor Globals (shared with main.cpp & FishTankApp.h) ---
+// --- Monitor Globals (shared with main.cpp & HeaderBar.h) ---
 std::vector<IrisInstance> monitorInstances;
 uint32_t themeColors[5] = {0x00FF00, 0x00FFFF, 0xFFFF00, 0xFF00FF, 0xFFFFFF};
 int themeColorIndex = 0;
@@ -22,6 +23,8 @@ bool isInterruptActive = false;
 
 // Sentinel value for permanent ignore (until status changes or manually unignored)
 static const uint32_t IGNORE_PERMANENT = 0xFFFFFFFFUL;
+
+
 
 // --- Persistent Permanent Ignore Storage (NVS) ---
 struct PermIgnoreEntry {
@@ -131,6 +134,15 @@ void applyPermIgnoreIfSaved(const String &instName, IrisComponent &comp)
     }
 }
 
+void draw_monitor_icon(int cx, int cy, uint16_t col, uint16_t bg) {
+    // Heartbeat / pulse line
+    tft.drawLine(cx - 8, cy,     cx - 4, cy,     col);
+    tft.drawLine(cx - 4, cy,     cx - 2, cy - 6, col);
+    tft.drawLine(cx - 2, cy - 6, cx + 2, cy + 6, col);
+    tft.drawLine(cx + 2, cy + 6, cx + 4, cy,     col);
+    tft.drawLine(cx + 4, cy,     cx + 8, cy,     col);
+}
+
 // --- View State ---
 enum MonitorView {
     VIEW_SUMMARY = 0,
@@ -151,7 +163,7 @@ struct DisplayRow {
 static MonitorView activeView = VIEW_SUMMARY;
 static int activeStatusFilter = 0; // 0=ERR, 2=QUEUE, 3=INACT, 1=OK, 4=OTHER, 5=IGNORED
 static int listScrollOffset = 0;
-static bool is_sysmon_loaded = false;
+bool is_sysmon_loaded = false;
 static uint32_t last_sysmon_refresh = 0;
 static int prevOk = -1, prevQueue = -1, prevInact = -1, prevErr = -1, prevOther = -1, prevIgnored = -1, prevInst = -1;
 
@@ -279,8 +291,6 @@ static void drawKpiCard(int x, int y, int w, int h, const char *label, int value
 static void draw_summary_view(int totalOk, int totalQueue, int totalInact, int totalErr, int totalOther, int totalIgnored, int instCount)
 {
     uint16_t bgCol     = tft.color565(18, 18, 18);
-    uint16_t btnCol    = tft.color565(45, 45, 45);
-    uint16_t divCol    = tft.color565(55, 55, 55);
     uint16_t greenCol  = getStatusColor(1);
     uint16_t redCol    = getStatusColor(0);
     uint16_t purpleCol = getStatusColor(2);
@@ -290,18 +300,8 @@ static void draw_summary_view(int totalOk, int totalQueue, int totalInact, int t
 
     tft.fillScreen(bgCol);
 
-    // --- Header ---
-    tft.setTextColor(TFT_WHITE, bgCol);
-    tft.setTextDatum(ML_DATUM);
-    tft.drawString("SYSTEM SUMMARY", 10, 18, 2);
-
-    // --- Home Button ---
-    tft.fillRoundRect(255, 4, 60, 28, 6, btnCol);
-    tft.setTextColor(TFT_WHITE, btnCol);
-    tft.setTextDatum(MC_DATUM);
-    tft.drawString("HOME", 285, 18, 2);
-
-    tft.drawLine(0, 36, 320, 36, divCol);
+    // --- Shared Header Bar (Compact Home Icon) ---
+    drawGlobalHeader("SYSTEM SUMMARY", "HOME");
 
     // --- Overall Status Banner ---
     int totalComps = totalOk + totalQueue + totalInact + totalErr + totalOther + totalIgnored;
@@ -634,6 +634,11 @@ void run_monitor_app()
         last_sysmon_refresh = millis();
     }
 
+    // Keep shared header live on Summary view
+    if (activeView == VIEW_SUMMARY) {
+        updateGlobalHeader();
+    }
+
     int16_t tx, ty;
     if (!get_mapped_touch(tx, ty)) return;
 
@@ -641,10 +646,14 @@ void run_monitor_app()
     // TOUCH: VIEW_SUMMARY
     // ==========================================
     if (activeView == VIEW_SUMMARY) {
-        if (tx >= 250 && ty <= 38) {
+        HeaderTouchResult hdrRes = handleGlobalHeaderTouch(tx, ty);
+        if (hdrRes == HDR_TOUCH_RIGHT_BTN) {
             is_sysmon_loaded = false;
             currentApp = APP_HOME;
             delay(200);
+            return;
+        }
+        if (hdrRes == HDR_TOUCH_HANDLED) {
             return;
         }
 

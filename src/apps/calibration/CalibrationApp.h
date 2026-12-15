@@ -13,6 +13,12 @@ extern int live_calData[4];
 static bool calibrationScreenLoaded = false;
 static int calStep = 0; // 0 = Top-Left, 1 = Bottom-Right
 
+void draw_cal_icon(int cx, int cy, uint16_t col, uint16_t bg) {
+    tft.drawCircle(cx, cy, 5, col);
+    tft.drawLine(cx - 8, cy, cx + 8, cy, col);
+    tft.drawLine(cx, cy - 8, cx, cy + 8, col);
+}
+
 static void drawCalCrosshair(int x, int y, const char *prompt) {
   tft.fillScreen(TFT_BLACK);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);

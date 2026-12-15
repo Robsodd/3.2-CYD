@@ -9,6 +9,15 @@
 #include <Preferences.h>
 #include <TFT_eSPI.h>
 #include "Config.h"
+#include "HeaderBar.h"
+
+void draw_football_icon(int cx, int cy, uint16_t col, uint16_t bg) {
+    tft.drawCircle(cx, cy, 7, col);
+    tft.fillCircle(cx, cy, 2, col);
+    tft.drawLine(cx, cy - 7, cx, cy - 2, col);
+    tft.drawLine(cx - 6, cy + 3, cx - 2, cy + 1, col);
+    tft.drawLine(cx + 6, cy + 3, cx + 2, cy + 1, col);
+}
 
 // --- External OS Variables ---
 extern TFT_eSPI tft;
@@ -24,6 +33,10 @@ String todayDate = "2026-08-26";
 String football_status_msg = "Fetching API...";
 
 bool is_football_loaded = false;
+
+void reset_football_screen() {
+    is_football_loaded = false;
+}
 
 String getLeagueName(String id)
 {
@@ -93,13 +106,13 @@ void init_football_app()
         HTTPClient http;
         http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
         http.setTimeout(7000);
+        http.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36");
 
         String apiUrl = "https://www.thesportsdb.com/api/v1/json/3/lookuptable.php?l=" + currentLeague;
         Serial.print("Connecting to URL: ");
         Serial.println(apiUrl);
 
         http.begin(*client, apiUrl);
-        http.addHeader("User-Agent", "Mozilla/5.0");
         http.addHeader("Accept", "application/json");
 
         int httpCode = http.GET();
@@ -214,22 +227,11 @@ void draw_football_screen()
     uint16_t bgCol        = tft.color565(18, 18, 18);   // #121212
     uint16_t rowCol       = tft.color565(40, 40, 40);   // #282828
     uint16_t highlightCol = tft.color565(56, 0, 60);    // #38003C
-    uint16_t btnCol       = tft.color565(45, 45, 45);
 
     tft.fillScreen(bgCol);
 
-    // --- Header Bar ---
-    tft.setTextColor(TFT_WHITE, bgCol);
-    tft.setTextDatum(ML_DATUM);
-    tft.drawString(leagueTitle, 10, 18, 2);
-
-    // --- Home Button (Top-Right: x=255..315, y=4..32) ---
-    tft.fillRoundRect(255, 4, 60, 28, 6, btnCol);
-    tft.setTextColor(TFT_WHITE, btnCol);
-    tft.setTextDatum(MC_DATUM);
-    tft.drawString("HOME", 285, 18, 2);
-
-    tft.drawLine(0, 36, 320, 36, tft.color565(60, 60, 60));
+    // --- Shared Global Header Bar ---
+    drawGlobalHeader(leagueTitle.c_str(), "HOME");
 
     // --- Status Message if Empty ---
     if (leagueTable.empty())
@@ -276,15 +278,23 @@ void run_football_app()
         is_football_loaded = true;
     }
 
+    updateGlobalHeader();
+
     int16_t tx, ty;
     if (get_mapped_touch(tx, ty))
     {
-        // Check HOME button tap (top-right)
-        if (tx >= 250 && ty <= 38)
+        HeaderTouchResult hdrRes = handleGlobalHeaderTouch(tx, ty);
+        if (hdrRes == HDR_TOUCH_RIGHT_BTN)
         {
             is_football_loaded = false;
             currentApp = APP_HOME;
             delay(200);
+            return;
+        }
+        if (hdrRes == HDR_TOUCH_HANDLED)
+        {
+            if (currentApp != APP_FOOTBALL) is_football_loaded = false;
+            return;
         }
     }
 }

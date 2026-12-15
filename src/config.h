@@ -24,7 +24,9 @@ enum AppState {
 	APP_SUMMARY_MONITOR,
 	APP_CALIBRATION,
     APP_RADIO,
-    APP_HEADER_SETTINGS
+    APP_HEADER_SETTINGS,
+    APP_CAROUSEL_SETTINGS,
+    APP_PHOTO_VIEWER
 };
 
 // --- System Monitor Structures ---
