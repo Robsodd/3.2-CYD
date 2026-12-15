@@ -11,6 +11,7 @@
 #include <time.h>
 #include "Audio.h"
 
+#include "HeaderBar.h"
 #include "SDManager.h"
 #include "Config.h"
 #include "webpages.h"
@@ -24,6 +25,7 @@
 #include "apps/iris/SummaryMonitorApp.h"
 #include "apps/calibration/CalibrationApp.h"
 #include "apps/radio/RadioApp.h"
+#include "apps/header/HeaderSettingsApp.h"
 
 Audio *audio = nullptr;
 bool isPlayingRadio = false;
@@ -87,7 +89,8 @@ AppItem myApps[] = {
   {APP_SYSTEM_STATS, "Sys Monitor", "en_sys", true, nullptr},
   {APP_SUMMARY_MONITOR, "Global Summary", "en_sum", true, nullptr},
   {APP_CALIBRATION, "Calibration", "en_cal", true, nullptr},
-  {APP_RADIO, "Internet Radio", "en_rad", true, nullptr}
+  {APP_RADIO, "Internet Radio", "en_rad", true, nullptr},
+  {APP_HEADER_SETTINGS, "Header Cfg", "app_hdr", true}
 };
 
 const int numApps = sizeof(myApps) / sizeof(myApps[0]);
@@ -552,7 +555,7 @@ void setup() {
     }
   }
   Serial.println("[8] App boot sequences complete.");
-
+  loadHeaderConfig();
   startBLEServer();
 
   init_web_server();
@@ -743,6 +746,9 @@ void loop() {
     case APP_CALIBRATION:
       run_calibration_app();
       break;
+    case APP_HEADER_SETTINGS:
+      run_header_settings_app();
+    break;
   }
 
   server.handleClient();
